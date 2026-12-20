@@ -109,6 +109,7 @@ Die Feldfolge ist am entschlüsselten Speicherabbild bestätigt.
 - [ ] IOP-RPC: Endfunktion nach einem Aufruf zum EE wird nicht aufgerufen (nur Warnung im Protokoll)
 - [ ] Zuordnung der Sony-Bibliotheken durch den Analyzer stichprobenartig prüfen
 - [ ] SPU2: Hall wird nicht nachgebildet, Stimmen werden linear statt gaußförmig interpoliert
+- [ ] Bau aus dem Repository allein: `recompile.ps1` liest RAM-Abzüge (`work/dump1`, `work/fresh`) und `work/elf/td3_functions.csv`; Weg über `data/elf` des Launchers und eine Funktionsliste ohne Spieldaten fehlt
 - [ ] Modell-/Streckenblöcke (PED, SHP ...) untersuchen
 
 ## Bekannte Einschränkungen
