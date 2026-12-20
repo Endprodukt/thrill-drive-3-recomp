@@ -1,0 +1,316 @@
+#include "td3_settings.h"
+
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+
+#include <algorithm>
+#include <cstdlib>
+#include <fstream>
+#include <functional>
+#include <map>
+#include <sstream>
+#include <type_traits>
+
+namespace td3
+{
+    namespace
+    {
+        constexpr const char *kWindowModes[] = {"window", "borderless", "fullscreen"};
+        constexpr const char *kAspects[] = {"4:3", "16:9", "21:9", "screen", "stretch"};
+        constexpr const char *kLanguages[] = {"japanese", "english"};
+        constexpr const char *kHuds[] = {"centre", "edges", "25", "50", "75"};
+
+        template <typename Enum, size_t N>
+        void readEnum(const std::string &text, const char *const (&names)[N], Enum &value)
+        {
+            for (size_t i = 0; i < N; ++i)
+                if (text == names[i])
+                    value = static_cast<Enum>(i);
+        }
+
+        void readInt(const std::string &text, int low, int high, int &value)
+        {
+            char *end = nullptr;
+            const long v = std::strtol(text.c_str(), &end, 10);
+            if (end != text.c_str())
+                value = static_cast<int>(std::clamp<long>(v, low, high));
+        }
+
+        void readBool(const std::string &text, bool &value) { value = text == "1" || text == "true"; }
+
+        std::string trim(const std::string &text)
+        {
+            const size_t first = text.find_first_not_of(" \t\r"), last = text.find_last_not_of(" \t\r");
+            return first == std::string::npos ? std::string() : text.substr(first, last - first + 1);
+        }
+
+        AxisBinding parseAxis(const std::string &text)
+        {
+            AxisBinding b;
+            const size_t bar = text.rfind('|');
+            if (bar == std::string::npos)
+                return b;
+            b.device = trim(text.substr(0, bar));
+            std::istringstream words(text.substr(bar + 1));
+            words >> b.axis;
+            for (std::string word; words >> word;)
+            {
+                b.inverted |= word == "inverted";
+                b.half |= word == "half";
+            }
+            return b;
+        }
+
+        std::string formatAxis(const AxisBinding &b)
+        {
+            return b.bound() ? b.device + " | " + b.axis + (b.inverted ? " inverted" : "") + (b.half ? " half" : "") : "";
+        }
+
+        // Alle ganzen Zahlen und Schalter der Eingabe, einmal für Laden und Speichern: field(Abschnitt, Name, Wert, min, max)
+        template <typename S, typename Fn>
+        void inputFields(S &s, Fn &&field)
+        {
+            auto &c = s.controls;
+            field("analog", "steer_deadzone", c.steer_deadzone, 0, 50);
+            field("analog", "steer_range", c.steer_range, 10, 200);
+            field("analog", "stick_mode", c.stick_mode, 0, 1);
+            field("analog", "stick_sensitivity", c.stick_sensitivity, 10, 300);
+            field("analog", "stick_linearity", c.stick_linearity, 0, 100);
+            field("analog", "stick_return", c.stick_return, 0, 300);
+            field("analog", "accel_deadzone", c.accel_deadzone, 0, 90);
+            field("analog", "accel_full", c.accel_full, 10, 100);
+            field("analog", "accel_linearity", c.accel_linearity, 0, 100);
+            field("analog", "brake_deadzone", c.brake_deadzone, 0, 90);
+            field("analog", "brake_full", c.brake_full, 10, 100);
+            field("analog", "brake_linearity", c.brake_linearity, 0, 100);
+            const auto keys = [&](const std::string &name, auto &k) {
+                field("keyboard_analog", name + "_sensitivity", k.sensitivity, 1, 400);
+                field("keyboard_analog", name + "_key_delta", k.key_delta, 1, 400);
+                field("keyboard_analog", name + "_center_delta", k.center_delta, 0, 400);
+            };
+            keys("steer", c.steer_keys);
+            keys("accel", c.accel_keys);
+            keys("brake", c.brake_keys);
+            field("controls", "background_input", c.background_input, 0, 1);
+            field("controls", "sdl_gamepads", c.sdl_gamepads, 0, 1);
+            field("ffb", "enabled", s.ffb.enabled, 0, 1);
+            field("ffb", "strength", s.ffb.strength, 0, 300);
+            field("ffb", "invert", s.ffb.invert, 0, 1);
+            field("ffb", "rumble", s.ffb.rumble, 0, 1);
+            field("ffb", "rumble_strength", s.ffb.rumble_strength, 0, 200);
+        }
+
+        template <typename Fn>
+        void presetFields(Settings &s, Settings::Preset preset, Fn &&field)
+        {
+            const bool modern = preset == Settings::Modern;
+            field(s.internalScale, modern ? 4 : 1);
+            field(s.aspect, modern ? Aspect::Screen : Aspect::Native43);
+            field(s.hud, modern ? HudPlacement::Edges : HudPlacement::Centre);
+            field(s.anisotropy, modern ? 16 : 1);
+        }
+    }
+
+    // Die Belegung wie im MidV Recomp, soweit das Spiel sie hat: RT Gas, LT Bremse, RB / LB schalten, Back Münze
+    const std::vector<ActionInfo> &action_table()
+    {
+        static const std::vector<ActionInfo> table = {
+            {"coin", "Insert coin", "5", "XInput | 7", "Operator"},
+            {"start", "Start / view", "ENTER", "XInput | 8", "Operator"},
+            {"service", "Service", "F3", "", "Operator"},
+            {"test", "Test menu", "F2", "", "Operator"},
+            {"menu", "Options menu", "ESC", "XInput | 11", "Menu"},
+            {"menu_accept", "Menu: accept", "NONE", "XInput | 1", "Menu"},
+            {"menu_back", "Menu: back", "NONE", "XInput | 2", "Menu"},
+            {"steer_left", "Steer left", "LEFT", "", "Driving"},
+            {"steer_right", "Steer right", "RIGHT", "", "Driving"},
+            {"accel", "Accelerator", "UP", "", "Driving"},
+            {"brake", "Brake", "DOWN", "", "Driving"},
+            {"shift_up", "Shift up", "E", "XInput | 6", "Driving"},
+            {"shift_down", "Shift down", "Q", "XInput | 5", "Driving"},
+            {"belt", "Seat belt on / off", "B", "XInput | 4", "Driving"},
+        };
+        return table;
+    }
+
+    void default_bindings(ControlSettings &controls)
+    {
+        for (const ActionInfo &action : action_table())
+        {
+            controls.key[action.id] = action.def_key;
+            controls.pad[action.id] = action.def_pad;
+        }
+    }
+
+    void Settings::applyPreset(Preset preset)
+    {
+        presetFields(*this, preset, [](auto &f, auto value) { f = value; });
+    }
+
+    bool Settings::isPreset(Preset preset) const
+    {
+        Settings copy = *this;
+        bool same = true;
+        presetFields(copy, preset, [&](auto &f, auto value) { same = same && f == value; });
+        return same;
+    }
+
+    bool Settings::load(const std::string &path)
+    {
+        std::ifstream in(path);
+        if (!in)
+            return false;
+        using Text = const std::string &;
+        std::map<std::string, std::function<void(Text)>> fields = {
+            {"video.renderer", [&](Text v) { highResolution = v != "software"; }},
+            {"video.window_mode", [&](Text v) { readEnum(v, kWindowModes, windowMode); }},
+            {"video.window_width", [&](Text v) { readInt(v, 320, 16384, windowWidth); }},
+            {"video.window_height", [&](Text v) { readInt(v, 240, 16384, windowHeight); }},
+            {"video.monitor", [&](Text v) { readInt(v, 0, 63, monitor); }},
+            {"video.monitor_device", [&](Text v) { monitorDevice = v; }},
+            {"video.internal_scale", [&](Text v) { readInt(v, 1, 8, internalScale); }},
+            {"video.aspect", [&](Text v) { readEnum(v, kAspects, aspect); }},
+            {"video.hud", [&](Text v) { readEnum(v, kHuds, hud); }},
+            {"video.anisotropy", [&](Text v) { readInt(v, 1, 16, anisotropy); }},
+            {"video.integer_scale", [&](Text v) { readBool(v, integerScale); }},
+            {"video.smooth_output", [&](Text v) { readBool(v, smoothOutput); }},
+            {"video.hide_mouse", [&](Text v) { readBool(v, hideMouse); }},
+            {"video.vsync", [&](Text v) { readBool(v, vsync); }},
+            {"audio.enabled", [&](Text v) { readBool(v, sound); }},
+            {"game.language", [&](Text v) { readEnum(v, kLanguages, language); }},
+            {"audio.volume", [&](Text v) { readInt(v, 0, 100, volume); }},
+            {"analog.steer_axis", [&](Text v) { controls.steer = parseAxis(v); }},
+            {"analog.accel_axis", [&](Text v) { controls.accel = parseAxis(v); }},
+            {"analog.brake_axis", [&](Text v) { controls.brake = parseAxis(v); }},
+            {"controls.ignore_devices", [&](Text v) { controls.ignore_devices = v; }},
+            {"ffb.device", [&](Text v) { ffb.device = v; }},
+        };
+        for (const ActionInfo &action : action_table())
+        {
+            fields[std::string("digital.") + action.id] = [this, id = action.id](Text v) { controls.key[id] = v; };
+            fields[std::string("gamepad.") + action.id] = [this, id = action.id](Text v) { controls.pad[id] = v; };
+        }
+        inputFields(*this, [&](const std::string &section, const std::string &name, auto &value, int low, int high) {
+            fields[section + "." + name] = [&value, low, high](Text v) {
+                int number = static_cast<int>(value);
+                readInt(v, low, high, number);
+                value = static_cast<std::remove_reference_t<decltype(value)>>(number);
+            };
+        });
+        std::string section, line;
+        while (std::getline(in, line))
+        {
+            line = trim(line);
+            if (line.empty() || line[0] == ';' || line[0] == '#')
+                continue;
+            if (line.front() == '[' && line.back() == ']')
+            {
+                section = line.substr(1, line.size() - 2);
+                continue;
+            }
+            const size_t equals = line.find('=');
+            if (equals == std::string::npos)
+                continue;
+            const auto field = fields.find(section + "." + trim(line.substr(0, equals)));
+            if (field != fields.end())
+                field->second(trim(line.substr(equals + 1)));
+        }
+        return true;
+    }
+
+    bool Settings::save(const std::string &path) const
+    {
+        std::ofstream out(path, std::ios::trunc);
+        out << "; Thrill Drive 3 Recomp settings, written by the launcher and the game's menu\n"
+            << "[video]\n"
+            << "renderer = " << (highResolution ? "opengl" : "software") << "\n"
+            << "window_mode = " << kWindowModes[static_cast<int>(windowMode)] << "\n"
+            << "window_width = " << windowWidth << "\n"
+            << "window_height = " << windowHeight << "\n"
+            << "monitor = " << monitor << "\n"
+            << "monitor_device = " << monitorDevice << "\n"
+            << "internal_scale = " << internalScale << "\n"
+            << "aspect = " << kAspects[static_cast<int>(aspect)] << "\n"
+            << "hud = " << kHuds[static_cast<int>(hud)] << "\n"
+            << "anisotropy = " << anisotropy << "\n"
+            << "integer_scale = " << integerScale << "\n"
+            << "smooth_output = " << smoothOutput << "\n"
+            << "hide_mouse = " << hideMouse << "\n"
+            << "vsync = " << vsync << "\n"
+            << "\n[audio]\n"
+            << "enabled = " << sound << "\n"
+            << "volume = " << volume << "\n"
+            << "\n[game]\n"
+            << "language = " << kLanguages[language] << "\n"
+            << "\n; action = key, several with OR between them\n[digital]\n";
+        const auto binding = [&](const std::map<std::string, std::string> &list, const char *id) {
+            const auto found = list.find(id);
+            out << id << " = " << (found == list.end() ? "" : found->second) << "\n";
+        };
+        for (const ActionInfo &action : action_table())
+            binding(controls.key, action.id);
+        out << "\n; action = <device> | <button>, <device> | pov <direction>, <device> | lt / rt\n[gamepad]\n";
+        for (const ActionInfo &action : action_table())
+            binding(controls.pad, action.id);
+        out << "\n; <device> | <axis>[ inverted][ half]; empty: every gamepad's left stick and triggers\n[analog]\n"
+            << "steer_axis = " << formatAxis(controls.steer) << "\n"
+            << "accel_axis = " << formatAxis(controls.accel) << "\n"
+            << "brake_axis = " << formatAxis(controls.brake) << "\n";
+        std::string current = "analog";
+        inputFields(*this, [&](const std::string &section, const std::string &name, const auto &value, int, int) {
+            if (section != current)
+            {
+                out << "\n[" << section << "]\n";
+                if (section == "controls")
+                    out << "ignore_devices = " << controls.ignore_devices << "\n";
+                if (section == "ffb")
+                    out << "device = " << ffb.device << "\n";
+                current = section;
+            }
+            out << name << " = " << static_cast<int>(value) << "\n";
+        });
+        out.close();
+        return !out.fail();
+    }
+
+    void Settings::apply(PS2HostVideo &video) const
+    {
+        video.title = "Thrill Drive 3";
+        video.highResolution = highResolution;
+        video.windowMode = windowMode;
+        video.windowWidth = windowWidth;
+        video.windowHeight = windowHeight;
+        video.monitor = monitor;
+        video.monitorDevice = monitorDevice;
+        video.vsync = vsync;
+        video.hideMouse = hideMouse;
+        video.volume = sound ? static_cast<float>(volume) / 100.0f : 0.0f;
+
+        static constexpr float kShapes[] = {4.0f / 3.0f, 16.0f / 9.0f, 21.0f / 9.0f, 0.0f, 4.0f / 3.0f};
+        static constexpr uint32_t kHudPercent[] = {0, 100, 25, 50, 75};
+        video.hd.scale = static_cast<uint32_t>(internalScale);
+        video.hd.aspect = kShapes[static_cast<int>(aspect)];
+        video.hd.stretch = aspect == Aspect::Stretch;
+        video.hd.hudEdgePercent = kHudPercent[static_cast<int>(hud)];
+        video.hd.anisotropy = static_cast<uint32_t>(anisotropy);
+        video.hd.integerScale = integerScale;
+        video.hd.smooth = smoothOutput;
+    }
+
+    std::string settingsPath()
+    {
+        const char *path = std::getenv("TD3_INI");
+        return path && *path ? path : "../../thrilldrive3.ini";
+    }
+
+    std::span<const uint8_t> exeResource(const wchar_t *name)
+    {
+        const HRSRC found = FindResourceW(nullptr, name, MAKEINTRESOURCEW(10)); // RT_RCDATA
+        const HGLOBAL data = found ? LoadResource(nullptr, found) : nullptr;
+        if (!data)
+            return {};
+        return {static_cast<const uint8_t *>(LockResource(data)), SizeofResource(nullptr, found)};
+    }
+}

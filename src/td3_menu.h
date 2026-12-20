@@ -1,0 +1,57 @@
+// Die Seiten mit den Einstellungen (Dear ImGui): das Fenster des Launchers und das Esc-Menü im Spiel zeichnen dieselben.
+#pragma once
+
+#include "td3_controls_page.h"
+
+#include <cstdint>
+#include <functional>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace td3
+{
+    struct Menu
+    {
+        enum Page
+        {
+            Home,
+            Video,
+            Audio,
+            Controls,
+            About,
+            PageCount,
+        };
+        struct Check // eine Zeile auf der Startseite
+        {
+            std::string text;
+            bool ok = false;
+        };
+
+        Settings &settings;
+        std::string iniPath;
+        bool inGame = false;
+        Page page = Home;
+        bool dirty = false;
+        bool busy = false; // offene Auswahlliste oder Eingabefeld, zu dem die Zurück-Taste gehört
+        std::string status;
+        std::vector<Check> checks;
+        bool canPlay = true;
+        std::function<void()> setup; // was der Launcher auf der Startseite unter die Prüfungen zeichnet
+        ControlsPage controls;
+        bool startedHighResolution = true; // im Spiel: der Renderer, der gerade läuft
+
+        // Was gewählt wurde; der Aufrufer setzt es zurück.
+        bool play = false, quit = false, resume = false;
+
+        Menu(Settings &s, std::string ini, InputHub &hub, td3::Controls &input) : settings(s), iniPath(std::move(ini)), controls(s, hub, input) {}
+        bool save();
+        // Navigation und Seite, füllt das aktuelle ImGui-Fenster
+        void draw(float scale, uint64_t logo = 0, float logoAspect = 1.0f);
+    };
+
+    void applyMenuStyle(float scale);
+
+    // Der Ladebildschirm von Launcher und Spiel: das Bild im ganzen Fenster, darunter Text und Balken. progress < 0: ein laufender Balken.
+    void drawLoading(uint64_t picture, float pictureAspect, float width, float height, const char *text, const char *hint, float progress);
+}
