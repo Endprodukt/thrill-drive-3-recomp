@@ -8,6 +8,7 @@
 
 #include "td3_devices.h"
 #include "td3_settings.h"
+#include "td3_telemetry.h"
 
 namespace td3
 {
@@ -32,6 +33,10 @@ enum SteerSource { kSteerNone = 0, kSteerWheel, kSteerStick, kSteerPadStick };
 // The steering's answer to a raw axis value (-1..1, the direction already turned): the wheel's position, or in relative
 // mode with a stick the turning speed's share; with the deadzone, range, and for a stick sensitivity and linearity.
 float steer_response(float raw, int source, const ControlSettings &c);
+// Direct mode with a stick: the wheel follows the stick's answer (`target`) at a limited speed - `smoothing_ms` from the
+// centre to full lock, back towards the centre twice as fast (letting go straightens the car at once); 0: the wheel is
+// the answer. `frames`: emulated frames since the last call.
+float stick_follow(float wheel, float target, int smoothing_ms, float frames = 1.0f);
 // A pedal's or trigger's answer to its travel (0..1): deadzone, full point, linearity (percent, ControlSettings).
 float pedal_response(float p, int deadzone, int full, int linearity);
 // relative mode: the wheel's travel per emulated frame at a shaped push of 1 (centre to full lock in about a quarter second)
@@ -105,6 +110,9 @@ public:
 	// start (or restart) the motor on the right device; returns a status text for the UI
 	std::string ffb_start(HWND game_window);
 	void ffb_update(const CabinetForce &force);   // call every frame of the window
+	void ffb_telemetry(const Telemetry &t, double now);   // every frame, for the telemetry force (FfbSettings::model 1)
+	// a voice of the sound chip starts (any thread): the menus' sounds become clicks of the wheel (FfbSettings::model 1)
+	static void ffb_sound(uint32_t startAddress);
 	void ffb_stop();
 	bool ffb_detect_direction(HWND owner, bool &invert_out, std::string &msg);   // wheel must be free to move
 	const std::string &ffb_status() const { return m_ffb_status; }

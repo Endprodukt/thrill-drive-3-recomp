@@ -1,6 +1,7 @@
 // Nachbildung der P2IO-Platine samt serieller ACIO-Geräte (Lenkrad, Gurt).
 // Antwortformate nach p2io.irx / konami_python2.irx, Geräteverhalten nach dem Python-2-Fork von PCSX2.
 #include "td3_io.h"
+#include "td3_outputs.h"
 
 #include <algorithm>
 #include <atomic>
@@ -46,6 +47,11 @@ namespace
             if (now < until)
                 in.bits &= ~bit;
         in.wheel = static_cast<uint16_t>(std::clamp(32768.0f - g_state.steer * 32767.0f, 0.0f, 65535.0f));
+        // Prüfung des Lenkradmotors (Testmenü, Kalibrierung): das Spiel schickt Kräfte mit der Dämpfung 254 und erwartet,
+        // dass das Lenkrad ihnen folgt. Wie im Emulator steht es dann dort, wohin die Kraft es drückt.
+        const td3::WheelForce force = td3::wheelForce();
+        if (force.damping == 254 && force.ageMs < 1500)
+            in.wheel = static_cast<uint16_t>(std::clamp(32768.0f - float(force.torque) / 127.0f * 32767.0f, 0.0f, 65535.0f));
         in.accel = static_cast<uint16_t>(std::clamp(g_state.accel, 0.0f, 1.0f) * 65535.0f);
         in.brake = static_cast<uint16_t>(std::clamp(g_state.brake, 0.0f, 1.0f) * 65535.0f);
         return in;
@@ -162,6 +168,7 @@ namespace td3
     {
         const std::lock_guard lock(g_forceMutex);
         g_force = {torque, shake, period, damping, 0};
+        setOutput(Output::WheelMotor, torque);
         g_forceTime = std::chrono::steady_clock::now();
     }
 
@@ -230,6 +237,14 @@ namespace td3
             if (tx)
                 serialWrite(tx, size);
             word(0, size);
+            break;
+        case 0x0D: // Lampe am Startknopf (LAMP CHECK: START): Nummer 1, an/aus
+            if (param(0) == 1)
+                setOutput(Output::Start, param(4) ? 1 : 0);
+            break;
+        case 0x0E: // Lampen links und rechts (LAMP CHECK: LEFT, RIGHT): Nummer 0 und 1, an/aus
+            if (param(0) <= 1)
+                setOutput(param(0) == 0 ? Output::Left : Output::Right, param(4) ? 1 : 0);
             break;
         default:
             break;

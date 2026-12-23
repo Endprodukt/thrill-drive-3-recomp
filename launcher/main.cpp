@@ -3,6 +3,8 @@
 // Im Release-Paket liegt das Spiel als "Thrill Drive 3.exe" daneben und der Ordner work heißt data.
 #include "disc.h"
 #include "readout.h"
+#include "room_page.h"
+#include "td3_link.h"
 #include "td3_menu.h"
 
 #include "imgui.h"
@@ -21,12 +23,14 @@
 #endif
 #include <windows.h>
 #include <commdlg.h>
+#include <shellapi.h>
 #include <GL/gl.h>
 
 #include <algorithm>
 #include <atomic>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <string>
 #include <thread>
@@ -196,7 +200,21 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int)
     const bool release = fs::exists(game, ec);
     if (!release)
         game = root / "tools/ext/PS2Recomp/out/ninja/ps2xRuntime/ps2EntryRunner.exe";
-    const fs::path data = root / (release ? "data" : "work");
+    // Unter RecompLauncher (recomplauncher.json) liegt alles, was entsteht, in dessen Datenordner: er bleibt bei Updates.
+    const wchar_t *given = _wgetenv(L"RECOMPLAUNCHER_DATA");
+    const fs::path data = given && *given ? fs::path(given) : root / (release ? "data" : "work");
+    if (data.parent_path() != root) // das Spiel sucht die Einstellungen sonst zwei Ordner über seinem Arbeitsordner
+        SetEnvironmentVariableW(L"TD3_INI", (root / "thrilldrive3.ini").c_str());
+    // Angaben der Form --name=wert (RecompLauncher gibt jede Datei des Spielers als eine solche Angabe weiter)
+    int argc = 0;
+    wchar_t **argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+    const auto option = [&](const wchar_t *name) -> std::wstring {
+        const size_t n = std::wcslen(name);
+        for (int i = 1; argv && i < argc; i++)
+            if (std::wcsncmp(argv[i], name, n) == 0 && (argv[i][n] == L'=' || argv[i][n] == 0))
+                return argv[i][n] ? std::wstring(argv[i] + n + 1) : std::wstring(L"1");
+        return {};
+    };
     fs::create_directories(data / "elf" / "iop", ec);
     if (release)
     {
@@ -205,7 +223,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int)
     }
     fs::path disk = findDisk(root / "roms");
     td3::MachineFiles machine;
-    const fs::path elf = data / "elf", emulator = root / "emulator";
+    const fs::path elf = data / "elf", emulator = root / "data/launcher/setup.pak"; // der PCSX2-Fork für den ersten Start, als eine Datei
     const auto haveProgram = [&] {
         const fs::path iop = elf / "iop";
         for (const fs::path &file : {elf / "td3.elf", iop / "cri_adxi.irx", iop / "korgivag.irx", iop / "libsd.irx"})
@@ -218,9 +236,13 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int)
 
     td3::Settings settings;
     settings.load("thrilldrive3.ini");
+    settings.readGameConfig((data / "save/nvram/config.xml").string()); // was zuletzt im Testmenü gewählt wurde
     td3::InputHub hub;
     td3::Controls controls(settings, hub);
     td3::Menu menu(settings, "thrilldrive3.ini", hub, controls);
+    menu.configPath = (data / "save/nvram/config.xml").string();
+    menu.networkPath = (data / "save/nvram/network.xml").string();
+    settings.networkId = td3::readNetworkId(menu.networkPath);
     const auto check = [&](const char *what, const std::vector<fs::path> &paths, const char *missing) {
         const bool there = std::all_of(paths.begin(), paths.end(), [&](const fs::path &path) { return fs::exists(path, ec); });
         menu.checks.push_back({std::string(what) + (there ? ": found" : std::string(": missing - ") + missing), there});
@@ -298,6 +320,108 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int)
         return installError.empty() ? 0 : 1;
     }
 
+    // Der Einrichtungsschritt für RecompLauncher: --prepare [--game=<Festplattenabbild>] [--files=<Ordner mit den übrigen Dateien>].
+    // Ohne Fenster und ohne Fragen; schreibt "progress <0..1> <Text>", bei einer falschen Datei "wrong-input <Eingabe> <Grund>".
+    if (!option(L"--prepare").empty())
+    {
+        const HANDLE console = GetStdHandle(STD_OUTPUT_HANDLE);
+        const auto say = [&](const std::string &line) {
+            DWORD written = 0;
+            const std::string text = line + "\n";
+            if (console && console != INVALID_HANDLE_VALUE)
+                WriteFile(console, text.data(), static_cast<DWORD>(text.size()), &written, nullptr);
+        };
+        const auto utf8 = [](const fs::path &path) { const std::u8string text = path.u8string(); return std::string(text.begin(), text.end()); };
+        if (fs::exists(data / "game", ec) && haveProgram())
+        {
+            say("progress 1 Already built");
+            return 0;
+        }
+        say("progress 0 Looking at your files");
+        // die übrigen Dateien: neben dem Abbild und einen Ordner darüber (wie MAME sie ablegt), oder im genannten Ordner
+        const auto look = [&](const fs::path &folder, bool subfolders) {
+            importProgramFiles(folder, elf, subfolders);
+            machine.search(folder, subfolders);
+        };
+        if (const fs::path chosen = option(L"--game"); !chosen.empty())
+        {
+            if (!fs::is_regular_file(chosen, ec) || _wcsicmp(chosen.extension().c_str(), L".chd") != 0)
+            {
+                say("wrong-input game This is not a disk image. Choose d44_jab_20050316.chd of MAME's set thrild3j.");
+                return 2;
+            }
+            // MAMEs Abbild trägt die Prüfsumme seines Inhalts im Kopf (CHD Version 5, ab Byte 84); sie gilt, wie immer es gepackt ist
+            static const uint8_t kDiskSha1[20] = {0x5b, 0x70, 0x4e, 0x1f, 0x43, 0xc5, 0x1f, 0x9f, 0x85, 0xbc,
+                                                  0x05, 0x6c, 0x87, 0xd4, 0x68, 0x2a, 0x64, 0x0d, 0xca, 0x9d};
+            uint8_t head[104]{};
+            if (FILE *f = _wfopen(chosen.c_str(), L"rb"))
+            {
+                const size_t read = std::fread(head, 1, sizeof(head), f);
+                std::fclose(f);
+                if (read != sizeof(head) || std::memcmp(head, "MComprHD", 8) != 0 || std::memcmp(head + 84, kDiskSha1, 20) != 0)
+                {
+                    say("wrong-input game This is not the hard disk of Thrill Drive 3. Choose d44_jab_20050316.chd of MAME's set thrild3j.");
+                    return 2;
+                }
+            }
+            disk = chosen;
+            look(chosen.parent_path(), false);
+            look(chosen.parent_path().parent_path(), false);
+        }
+        if (const fs::path files = option(L"--files"); !files.empty())
+            look(fs::is_directory(files, ec) ? files : files.parent_path(), true);
+        if (!fs::exists(data / "game", ec) && disk.empty())
+        {
+            say("wrong-input game The disk image is missing. Choose d44_jab_20050316.chd of MAME's set thrild3j.");
+            return 2;
+        }
+        if (!haveProgram())
+        {
+            if (const std::string missing = machine.missing(); !missing.empty())
+            {
+                say("wrong-input files These files were not found beside the disk image: " + missing + ". Choose the folder that holds them.");
+                return 2;
+            }
+            if (disk.empty() || !fs::exists(emulator, ec))
+            {
+                say(disk.empty() ? "wrong-input game The program files are read from the disk image: choose d44_jab_20050316.chd."
+                                 : "A file of the package is missing (data\\launcher\\setup.pak). Unpack the whole package.");
+                return disk.empty() ? 2 : 1;
+            }
+        }
+        std::thread worker([&] { install(); installed = true; });
+        for (int tick = 0; !installed; tick++)
+        {
+            Sleep(250);
+            if (tick % 8)
+                continue;
+            const uint64_t total = progress.total, done = progress.done;
+            const double part = total ? std::min(1.0, static_cast<double>(done) / static_cast<double>(total)) : 0.5;
+            char line[160];
+            if (progress.stage == 0)
+                std::snprintf(line, sizeof(line), "progress %.3f Unpacking the game data from your disk image", 0.02 + part * 0.6);
+            else
+                std::snprintf(line, sizeof(line), "progress %.3f Reading the program files from your machine's files (a few minutes)", 0.62 + part * 0.36);
+            say(line);
+        }
+        worker.join();
+        if (!installError.empty())
+        {
+            // Was am Abbild liegt, geht an dessen Zeile zurück; alles andere steht als Grund am Ende
+            const bool copy = progress.stage == 0;
+            say((copy ? "wrong-input game " : "") + installError + (copy ? " (" + utf8(disk.filename()) + ")" : ""));
+            return copy ? 2 : 1;
+        }
+        say("progress 1 Ready");
+        return 0;
+    }
+
+    // "Thrill Drive 3.exe" ohne Angabe ruft den Launcher mit -play auf: ist alles da, startet das Spiel sofort ohne Fenster,
+    // sonst wie ein Druck auf PLAY (beim ersten Start mit Ladebildschirm) oder, wenn etwas fehlt, der Launcher selbst.
+    const bool playArg = std::wcsstr(GetCommandLineW(), L" -play") != nullptr || !option(L"--play").empty();
+    if (playArg && menu.canPlay && fs::exists(data / "game", ec) && haveProgram() && startGame(data, game))
+        return 0;
+
     WNDCLASSW wc{};
     wc.lpfnWndProc = windowProc;
     wc.hInstance = instance;
@@ -306,6 +430,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int)
     wc.lpszClassName = L"ThrillDrive3Launcher";
     RegisterClassW(&wc);
     const float scale = ImGui_ImplWin32_GetDpiScaleForMonitor(MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY));
+    menu.roomPage = [&] { launcher::drawRoomPage(menu, scale); };
     RECT r{0, 0, static_cast<LONG>(1120 * scale), static_cast<LONG>(760 * scale)};
     AdjustWindowRect(&r, WS_OVERLAPPEDWINDOW, FALSE);
     const char *shot = std::getenv("TD3_LAUNCHER_SHOT");
@@ -334,12 +459,14 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int)
     menu.controls.window = window;
     if (const char *tab = std::getenv("TD3_LAUNCHER_TAB"))
         menu.controls.tab = std::atoi(tab);
-    hub.init(window, settings.controls.ignore_devices, false, settings.controls.sdl_gamepads);
+    hub.init(window, settings.controls.ignore_devices, false, settings.controls.sdl_gamepads, settings.controls.known_pads);
     ImGui_ImplWin32_Init(window);
     ImGui_ImplOpenGL3_Init("#version 130");
-    const Picture backdrop = loadPicture(root / "launcher/assets/background.png");
+    // (im Paket unter data/launcher: das Bild stammt aus dem Spiel und gehört nicht in ein öffentliches Paket oder Repo)
+    const Picture backdrop = loadPicture(fs::exists(root / "launcher/assets/background.png", ec) ? root / "launcher/assets/background.png"
+                                                                                         : root / "data/launcher/background.png");
     const Picture logo = loadResource(L"LOGO"), loading = loadResource(L"LOADING");
-    menu.play = std::getenv("TD3_LAUNCHER_PLAY") != nullptr; // Prüfhilfe: wie ein Druck auf PLAY
+    menu.play = std::getenv("TD3_LAUNCHER_PLAY") != nullptr || (playArg && menu.canPlay); // Prüfhilfe: wie ein Druck auf PLAY
 
     bool running = true;
     for (int frame = 0; running; ++frame)
@@ -399,6 +526,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int)
             checkFiles();
             menu.play = installError.empty() && menu.canPlay;
         }
+        if (!installing && launcher::roomTick(settings))
+            menu.play = true;
         if (menu.play && (!fs::exists(data / "game", ec) || !haveProgram()))
         {
             menu.play = false;
@@ -422,7 +551,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int)
                 else
                 {
                     menu.status = "The game could not be started.";
-                    hub.init(window, settings.controls.ignore_devices, false, settings.controls.sdl_gamepads);
+                    hub.init(window, settings.controls.ignore_devices, false, settings.controls.sdl_gamepads, settings.controls.known_pads);
                 }
             }
         }

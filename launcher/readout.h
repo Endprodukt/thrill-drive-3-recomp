@@ -23,7 +23,8 @@ namespace td3
         std::string missing() const;
     };
 
-    // Leerer Rückgabewert: fertig, sonst der Grund für den Abbruch (englisch). work ist ein Ordner, der danach wieder verschwindet.
-    std::string readProgramFiles(const std::filesystem::path &chd, const MachineFiles &machine, const std::filesystem::path &emulator,
+    // Leerer Rückgabewert: fertig, sonst der Grund für den Abbruch (englisch). work ist ein Ordner, der danach wieder verschwindet;
+    // package: die eine Datei des Pakets mit dem Fork (ein ZIP), die für den Lauf dorthin ausgepackt wird.
+    std::string readProgramFiles(const std::filesystem::path &chd, const MachineFiles &machine, const std::filesystem::path &package,
                                  const std::filesystem::path &work, const std::filesystem::path &elf, InstallProgress &progress);
 }

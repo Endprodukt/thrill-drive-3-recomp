@@ -19,6 +19,8 @@ namespace td3
             Video,
             Audio,
             Controls,
+            Outputs,
+            Network,
             About,
             PageCount,
         };
@@ -30,6 +32,8 @@ namespace td3
 
         Settings &settings;
         std::string iniPath;
+        std::string configPath; // die config.xml des Spiels: Speichern trägt die Optionen des Testmenüs auch dort ein
+        std::string networkPath; // network.xml: Speichern trägt die NETWORK ID dort ein
         bool inGame = false;
         Page page = Home;
         bool dirty = false;
@@ -38,6 +42,7 @@ namespace td3
         std::vector<Check> checks;
         bool canPlay = true;
         std::function<void()> setup; // was der Launcher auf der Startseite unter die Prüfungen zeichnet
+        std::function<void()> roomPage; // der Launcher: Räume für Spieler anderswo (Network / Link)
         ControlsPage controls;
         bool startedHighResolution = true; // im Spiel: der Renderer, der gerade läuft
 

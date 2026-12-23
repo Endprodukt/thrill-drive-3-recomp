@@ -7,8 +7,10 @@
 
 #include <algorithm>
 #include <cstdlib>
+#include <cstring>
 #include <fstream>
 #include <functional>
+#include <iterator>
 #include <map>
 #include <sstream>
 #include <type_traits>
@@ -20,6 +22,8 @@ namespace td3
         constexpr const char *kWindowModes[] = {"window", "borderless", "fullscreen"};
         constexpr const char *kAspects[] = {"4:3", "16:9", "21:9", "screen", "stretch"};
         constexpr const char *kLanguages[] = {"japanese", "english"};
+        constexpr const char *kOutputModes[] = {"off", "windows", "network"};
+        constexpr const char *kLinkModes[] = {"off", "host", "join"};
         constexpr const char *kHuds[] = {"centre", "edges", "25", "50", "75"};
 
         template <typename Enum, size_t N>
@@ -78,6 +82,7 @@ namespace td3
             field("analog", "stick_mode", c.stick_mode, 0, 1);
             field("analog", "stick_sensitivity", c.stick_sensitivity, 10, 300);
             field("analog", "stick_linearity", c.stick_linearity, 0, 100);
+            field("analog", "stick_smoothing", c.stick_smoothing, 0, 300);
             field("analog", "stick_return", c.stick_return, 0, 300);
             field("analog", "accel_deadzone", c.accel_deadzone, 0, 90);
             field("analog", "accel_full", c.accel_full, 10, 100);
@@ -95,11 +100,17 @@ namespace td3
             keys("brake", c.brake_keys);
             field("controls", "background_input", c.background_input, 0, 1);
             field("controls", "sdl_gamepads", c.sdl_gamepads, 0, 1);
+            field("controls", "known_pads", c.known_pads, 0, 1);
             field("ffb", "enabled", s.ffb.enabled, 0, 1);
             field("ffb", "strength", s.ffb.strength, 0, 300);
             field("ffb", "invert", s.ffb.invert, 0, 1);
             field("ffb", "rumble", s.ffb.rumble, 0, 1);
             field("ffb", "rumble_strength", s.ffb.rumble_strength, 0, 200);
+            field("ffb", "model", s.ffb.model, 0, 1);
+            const auto effect = [&](const char *name, auto &value) { field("ffb", std::string("t_") + name, value, 0, 200); };
+            effect("master", s.ffb.master); effect("aligning", s.ffb.aligning); effect("cornering", s.ffb.cornering); effect("slip", s.ffb.slip); effect("traction", s.ffb.traction); effect("damping", s.ffb.damping);
+            effect("standstill", s.ffb.standstill); effect("engine", s.ffb.engine); effect("rev", s.ffb.rev); effect("shift", s.ffb.shift); effect("collision", s.ffb.collision); effect("contact", s.ffb.contact);
+            effect("wall", s.ffb.wall); effect("surface", s.ffb.surface); effect("bump", s.ffb.bump); effect("brake", s.ffb.brake); effect("menu", s.ffb.menu); effect("notches", s.ffb.notches);
         }
 
         template <typename Fn>
@@ -113,21 +124,24 @@ namespace td3
         }
     }
 
-    // Die Belegung wie im MidV Recomp, soweit das Spiel sie hat: RT Gas, LT Bremse, RB / LB schalten, Back Münze
+    // Die Belegung wie im MidV Recomp, soweit das Spiel sie hat: RT Gas, LT Bremse, RB / LB schalten, Back Münze. Auf der
+    // Tastatur zusätzlich die Vorgaben von MAME (Start 1, Service 9, Gas Strg links, Bremse Alt links). Esc beendet das
+    // Spiel (abschaltbar: Quit game auf None), P hält es an und öffnet das Menü.
     const std::vector<ActionInfo> &action_table()
     {
         static const std::vector<ActionInfo> table = {
             {"coin", "Insert coin", "5", "XInput | 7", "Operator"},
-            {"start", "Start / view", "ENTER", "XInput | 8", "Operator"},
-            {"service", "Service", "F3", "", "Operator"},
+            {"start", "Start / view", "ENTER OR 1", "XInput | 8", "Operator"},
+            {"service", "Service", "F3 OR 9", "", "Operator"},
             {"test", "Test menu", "F2", "", "Operator"},
-            {"menu", "Options menu", "ESC", "XInput | 11", "Menu"},
+            {"menu", "Pause / options menu", "P", "XInput | 11", "Menu"},
+            {"quit", "Quit game", "ESC", "", "Menu"},
             {"menu_accept", "Menu: accept", "NONE", "XInput | 1", "Menu"},
             {"menu_back", "Menu: back", "NONE", "XInput | 2", "Menu"},
             {"steer_left", "Steer left", "LEFT", "", "Driving"},
             {"steer_right", "Steer right", "RIGHT", "", "Driving"},
-            {"accel", "Accelerator", "UP", "", "Driving"},
-            {"brake", "Brake", "DOWN", "", "Driving"},
+            {"accel", "Accelerator", "UP OR LCONTROL", "", "Driving"},
+            {"brake", "Brake", "DOWN OR LALT", "", "Driving"},
             {"shift_up", "Shift up", "E", "XInput | 6", "Driving"},
             {"shift_down", "Shift down", "Q", "XInput | 5", "Driving"},
             {"belt", "Seat belt on / off", "B", "XInput | 4", "Driving"},
@@ -180,6 +194,29 @@ namespace td3
             {"video.vsync", [&](Text v) { readBool(v, vsync); }},
             {"audio.enabled", [&](Text v) { readBool(v, sound); }},
             {"game.language", [&](Text v) { readEnum(v, kLanguages, language); }},
+            {"game.difficulty", [&](Text v) { readInt(v, 0, 7, difficulty); }},
+            {"game.free_play", [&](Text v) { readBool(v, freePlay); }},
+            {"game.seat_belt_power", [&](Text v) { readInt(v, 0, 2, beltPower); }},
+            {"game.speed_unit", [&](Text v) { readInt(v, 0, 1, speedUnit); }},
+            {"game.attract_sound", [&](Text v) { readInt(v, 0, 2, attractSound); }},
+            {"game.bgm_in_game", [&](Text v) { readBool(v, bgmInGame); }},
+            {"game.scream", [&](Text v) { readBool(v, scream); }},
+            {"game.police_siren", [&](Text v) { readBool(v, siren); }},
+            {"game.bgm_volume", [&](Text v) { readInt(v, 0, 30, bgmVolume); }},
+            {"game.effects_volume", [&](Text v) { readInt(v, 0, 30, effectsVolume); }},
+            {"outputs.mode", [&](Text v) { readEnum(v, kOutputModes, outputMode); }},
+            {"outputs.port", [&](Text v) { readInt(v, 1, 65535, outputPort); }},
+            {"outputs.game_name", [&](Text v) { if (!v.empty()) outputGame = v; }},
+            {"link.mode", [&](Text v) { readEnum(v, kLinkModes, linkMode); }},
+            {"link.address", [&](Text v) { linkAddress = v; }},
+            {"link.port", [&](Text v) { readInt(v, 1, 65535, linkPort); }},
+            {"link.name", [&](Text v) { if (!v.empty()) playerName = v; }},
+            {"link.notices", [&](Text v) { readBool(v, linkNotices); }},
+            {"link.notices_lan", [&](Text v) { readBool(v, linkNoticesLan); }},
+            {"link.show_ping", [&](Text v) { readBool(v, linkShowPing); }},
+            {"link.smooth", [&](Text v) { readBool(v, linkSmooth); }},
+            {"link.upnp", [&](Text v) { readBool(v, upnp); }},
+            {"link.lobby", [&](Text v) { lobby = v; }},
             {"audio.volume", [&](Text v) { readInt(v, 0, 100, volume); }},
             {"analog.steer_axis", [&](Text v) { controls.steer = parseAxis(v); }},
             {"analog.accel_axis", [&](Text v) { controls.accel = parseAxis(v); }},
@@ -199,6 +236,13 @@ namespace td3
                 value = static_cast<std::remove_reference_t<decltype(value)>>(number);
             };
         });
+        // (eine Datei von vor der Aktion Quit game hat Esc für das Menü: dann bekommt das Menü P und Esc beendet)
+        const std::string quitKey = controls.key["quit"];
+        controls.key["quit"].clear();
+        bool quitRead = false;
+        fields["digital.quit"] = [&](Text v) { controls.key["quit"] = v; quitRead = true; };
+        // (eine Datei von vor der Vorgabe "Gamepad" mit unverändertem Stick bekommt deren Kurve)
+        bool smoothingRead = false, linearityRead = false;
         std::string section, line;
         while (std::getline(in, line))
         {
@@ -213,9 +257,20 @@ namespace td3
             const size_t equals = line.find('=');
             if (equals == std::string::npos)
                 continue;
-            const auto field = fields.find(section + "." + trim(line.substr(0, equals)));
+            const std::string name = section + "." + trim(line.substr(0, equals));
+            smoothingRead |= name == "analog.stick_smoothing";
+            linearityRead |= name == "analog.stick_linearity";
+            const auto field = fields.find(name);
             if (field != fields.end())
                 field->second(trim(line.substr(equals + 1)));
+        }
+        if (linearityRead && !smoothingRead && controls.stick_linearity == 100 && controls.stick_sensitivity == 100)
+            controls.stick_linearity = ControlSettings::kStickLinearity;
+        if (!quitRead)
+        {
+            controls.key["quit"] = quitKey;
+            if (controls.key["menu"] == "ESC" || controls.key["menu"] == "esc" || controls.key["menu"] == "Esc")
+                controls.key["menu"] = "P";
         }
         return true;
     }
@@ -244,6 +299,37 @@ namespace td3
             << "volume = " << volume << "\n"
             << "\n[game]\n"
             << "language = " << kLanguages[language] << "\n"
+            << "; the test menu's options, written into the game's config.xml at every start\n"
+            << "difficulty = " << difficulty << "\n"
+            << "free_play = " << freePlay << "\n"
+            << "seat_belt_power = " << beltPower << "\n"
+            << "speed_unit = " << speedUnit << "\n"
+            << "attract_sound = " << attractSound << "\n"
+            << "bgm_in_game = " << bgmInGame << "\n"
+            << "scream = " << scream << "\n"
+            << "police_siren = " << siren << "\n"
+            << "bgm_volume = " << bgmVolume << "\n"
+            << "effects_volume = " << effectsVolume << "\n"
+            << "\n[outputs]\n"
+            << "; mode: off | windows (MAMEOutput window, MameHooker) | network (TCP, Hook Of The Reaper)\n"
+            << "mode = " << kOutputModes[outputMode] << "\n"
+            << "port = " << outputPort << "\n"
+            << "game_name = " << outputGame << "\n"
+            << "\n[link]\n"
+            << "; linked play in the local network over UDP: off | host (waits on port) | join (address of the host, auto: looked for)\n"
+            << "; the cabinet's NETWORK ID is the test menu's (network.xml). Rooms for players elsewhere: launcher, Network / Link\n"
+            << "mode = " << kLinkModes[linkMode] << "\n"
+            << "address = " << linkAddress << "\n"
+            << "port = " << linkPort << "\n"
+            << "name = " << playerName << "\n"
+            << "; notices over the game's picture about the connection: online play, the local network; the ping all the time\n"
+            << "notices = " << linkNotices << "\n"
+            << "notices_lan = " << linkNoticesLan << "\n"
+            << "show_ping = " << linkShowPing << "\n"
+            << "; packets that arrive unevenly are passed to the game evenly (the other cars move smoother on a weak line)\n"
+            << "smooth = " << linkSmooth << "\n"
+            << "upnp = " << upnp << "\n"
+            << "lobby = " << lobby << "\n"
             << "\n; action = key, several with OR between them\n[digital]\n";
         const auto binding = [&](const std::map<std::string, std::string> &list, const char *id) {
             const auto found = list.find(id);
@@ -280,6 +366,9 @@ namespace td3
         video.title = "Thrill Drive 3";
         video.highResolution = highResolution;
         video.windowMode = windowMode;
+        // RecompLauncher im Big-Picture-Modus (Sofa, Steam Deck): dort erwartet man das volle Bild; die Einstellung bleibt, wie sie ist
+        if (const char *mode = std::getenv("RECOMPLAUNCHER_MODE"); mode && std::strcmp(mode, "bigpicture") == 0 && windowMode == PS2WindowMode::Window)
+            video.windowMode = PS2WindowMode::Fullscreen;
         video.windowWidth = windowWidth;
         video.windowHeight = windowHeight;
         video.monitor = monitor;
@@ -297,6 +386,90 @@ namespace td3
         video.hd.anisotropy = static_cast<uint32_t>(anisotropy);
         video.hd.integerScale = integerScale;
         video.hd.smooth = smoothOutput;
+    }
+
+    std::atomic<bool> g_gameConfigChanged{false};
+
+    std::string gameConfigPath()
+    {
+        const char *dir = std::getenv("TD3_SAVE_DIR");
+        return std::string(dir && *dir ? dir : "../save") + "/nvram/config.xml";
+    }
+
+    bool Settings::readGameConfig(const std::string &configXml)
+    {
+        std::ifstream in(configXml, std::ios::binary);
+        const std::string data((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        // Ein Eintrag: Typ 3, Länge des Namens mit abschließender 0, Name, 0, das Byte mit dem Wert
+        const auto value = [&](const char *name, int low, int high) -> int {
+            std::string key{char(3), static_cast<char>(std::strlen(name) + 1)};
+            key += name;
+            key += '\0';
+            const size_t at = data.find(key);
+            if (at == std::string::npos || at + key.size() >= data.size())
+                return -1;
+            const int v = static_cast<uint8_t>(data[at + key.size()]);
+            return v >= low && v <= high ? v : -1;
+        };
+        bool changed = false;
+        const auto take = [&](const char *name, int low, int high, auto &field) {
+            const int v = value(name, low, high);
+            if (v < 0 || static_cast<int>(field) == v)
+                return;
+            field = static_cast<std::remove_reference_t<decltype(field)>>(v);
+            changed = true;
+        };
+        take("language", 0, 1, language);
+        take("difficulty0", 0, 7, difficulty);
+        take("free", 0, 1, freePlay);
+        take("seat_belt_power", 0, 2, beltPower);
+        take("speed_meter", 0, 1, speedUnit);
+        take("attract", 0, 2, attractSound);
+        take("bgm_in_gm", 0, 1, bgmInGame);
+        take("scream_in_am", 0, 1, scream);
+        take("police_siren", 0, 1, siren);
+        take("bgm_vol", 0, 30, bgmVolume);
+        take("se_vol", 0, 30, effectsVolume);
+        return changed;
+    }
+
+    bool Settings::patchGameConfig(std::vector<uint8_t> &data) const
+    {
+        // Ein Eintrag: Typ 3, Länge des Namens mit abschließender 0, Name, 0, das Byte mit dem Wert
+        const auto value = [&](const char *name) -> uint8_t * {
+            std::vector<uint8_t> key{3, static_cast<uint8_t>(std::strlen(name) + 1)};
+            key.insert(key.end(), name, name + std::strlen(name) + 1);
+            const auto found = std::search(data.begin(), data.end(), key.begin(), key.end());
+            return data.end() - found > static_cast<ptrdiff_t>(key.size()) ? &*(found + static_cast<ptrdiff_t>(key.size())) : nullptr;
+        };
+        if (!value("language"))
+            return false;
+        const std::pair<const char *, int> options[] = {
+            {"language", language}, {"difficulty0", difficulty}, {"difficulty1", difficulty}, {"difficulty2", difficulty},
+            {"free", freePlay}, {"seat_belt_power", beltPower}, {"speed_meter", speedUnit}, {"attract", attractSound},
+            {"bgm_in_gm", bgmInGame}, {"scream_in_am", scream}, {"police_siren", siren}, {"bgm_vol", bgmVolume},
+            {"se_vol", effectsVolume},
+        };
+        for (const auto &[name, setting] : options)
+            if (uint8_t *at = value(name))
+                *at = static_cast<uint8_t>(setting);
+        return true;
+    }
+
+    bool Settings::writeGameConfig(const std::string &configXml) const
+    {
+        std::vector<uint8_t> data;
+        {
+            std::ifstream in(configXml, std::ios::binary);
+            if (!in)
+                return false;
+            data.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+        }
+        if (!patchGameConfig(data))
+            return false;
+        std::ofstream out(configXml, std::ios::binary | std::ios::trunc);
+        out.write(reinterpret_cast<const char *>(data.data()), static_cast<std::streamsize>(data.size()));
+        return static_cast<bool>(out);
     }
 
     std::string settingsPath()

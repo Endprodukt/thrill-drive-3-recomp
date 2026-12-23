@@ -44,6 +44,20 @@ if ($NoBuild) { return }
 # Auch die Mikroprogramme der Vektoreinheit VU1 werden vorab übersetzt.
 & "$PSScriptRoot\vu1_recomp.ps1" "$elf\td3.elf" "$elf\cpp" | Out-File "$elf\vu1_recomp.log" -Encoding utf8
 
+# Ebenso die drei IOP-Module (Ton, Dateien), an den Adressen, an die sie die Runtime lädt. Fehlen sie, laufen sie im Interpreter.
+$iop = "$elf\iop_cpp\iop_blocks.cpp"
+if ((Test-Path "$elf\iop\libsd.irx") -and (Test-Path "$elf\iop\cri_adxi.irx") -and (Test-Path "$elf\iop\korgivag.irx")) {
+    New-Item -ItemType Directory -Force "$elf\iop_cpp" | Out-Null
+    python "$PSScriptRoot\iop_recomp.py" "$iop.new" "$elf\iop\libsd.irx@10000" "$elf\iop\cri_adxi.irx@15a00" "$elf\iop\korgivag.irx@2c400" | Out-File "$elf\iop_recomp.log" -Encoding utf8
+    if ($LASTEXITCODE) { throw "IOP-Übersetzung fehlgeschlagen, siehe $elf\iop_recomp.log" }
+    # nur bei geändertem Inhalt ersetzen, sonst würde jedes Mal alles neu gebaut
+    if ((Test-Path $iop) -and (Get-FileHash $iop).Hash -eq (Get-FileHash "$iop.new").Hash) { Remove-Item "$iop.new" } else { Move-Item "$iop.new" $iop -Force }
+    if (-not (Select-String -Path "$out\CMakeCache.txt" -Pattern 'PS2X_IOP_BLOCKS:FILEPATH=.+' -Quiet)) {
+        cmake $out "-DPS2X_IOP_BLOCKS=$($iop.Replace('\', '/'))" | Out-File "$elf\cmake.log" -Encoding utf8
+        if ($LASTEXITCODE) { throw "cmake-Konfiguration fehlgeschlagen, siehe $elf\cmake.log" }
+    }
+}
+
 # PS2Recomp erwartet den erzeugten Code in seinem runner-Ordner.
 python "$PSScriptRoot\sync_runner.py" "$elf\cpp" "$root\src" "$ps2\ps2xRuntime"
 if ($LASTEXITCODE) { throw 'Kopieren fehlgeschlagen' }

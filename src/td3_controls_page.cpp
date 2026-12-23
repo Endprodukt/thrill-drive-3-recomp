@@ -44,7 +44,7 @@ void restart_input(ControlsPage &L)
 	const bool motor = L.hub.ffb_active();
 	L.ctl.ffb_stop();
 	L.hub.shutdown();
-	L.hub.init(L.window, L.s.controls.ignore_devices, false, L.s.controls.sdl_gamepads);
+	L.hub.init(L.window, L.s.controls.ignore_devices, false, L.s.controls.sdl_gamepads, L.s.controls.known_pads);
 	if (motor) L.ctl.ffb_start(L.window);
 }
 
@@ -217,6 +217,12 @@ void controls_devices(ControlsPage &L)
 		if (L.s.controls.sdl_gamepads && s.rfind("SDL3 ", 0) != 0) ImGui::TextColored(ImVec4(1.0f, 0.7f, 0.3f, 1.0f), "(%s)", s.c_str());
 		else ImGui::TextDisabled("(%s)", s.c_str());
 	}
+	if (edited(L, ImGui::Checkbox("Lay out known pads as Xbox pads", &L.s.controls.known_pads)))
+		restart_input(L);
+	help("A pad Windows reads as a plain joystick (Logitech, Thrustmaster, 8BitDo and others in their DirectInput mode) is "
+	     "looked up in SDL's list of known pads - about 300 in SDL3.dll, more with the community's gamecontrollerdb.txt put "
+	     "beside the program - and laid out as an Xbox pad: its stick steers and its buttons are the right ones with nothing "
+	     "bound. Needs SDL3. Off: such a pad under its own axis and button numbers, as before (bindings made then need that).");
 
 	if (ImGui::BeginTable("devs", 6, ImGuiTableFlags_RowBg | ImGuiTableFlags_Borders | ImGuiTableFlags_SizingStretchProp))
 	{
@@ -513,18 +519,34 @@ void analog_steering(ControlsPage &L)
 	edited(L, ImGui::SliderInt("Linearity", &c.stick_linearity, 0, 100, "%d%%"));
 	help("100 %: the response grows straight with the push. Lower: small pushes do much less (finer steering on the straight), "
 	     "the full push still does the full amount.");
+	if (c.stick_mode == 0)
+	{
+		ImGui::SetNextItemWidth(260 * L.scale);
+		edited(L, ImGui::SliderInt("Smoothing", &c.stick_smoothing, 0, 300, "%d ms"));
+		help("The wheel follows the stick at a limited speed: the time from straight to full lock at a full push. Back towards "
+		     "the centre it is twice as fast. 0: the wheel jumps with the stick, every twitch of the thumb is the wheel's.");
+	}
 	if (c.stick_mode == 1)
 	{
 		ImGui::SetNextItemWidth(260 * L.scale);
 		edited(L, ImGui::SliderInt("Return to centre", &c.stick_return, 0, 300, "%d%%"));
 		help("With the stick let go: 0 % - the wheel stays where it is; 100 % - it goes back as fast as a full push turns it.");
 	}
-	if (ImGui::Button("Defaults##steer"))
+	if (ImGui::Button("Defaults: Gamepad##steer"))
 	{
 		c.steer_deadzone = 3; c.steer_range = 100;
-		c.stick_mode = 0; c.stick_sensitivity = 100; c.stick_linearity = 100; c.stick_return = 0;
+		c.stick_mode = 0; c.stick_sensitivity = 100; c.stick_return = 0;
+		c.stick_linearity = ControlSettings::kStickLinearity; c.stick_smoothing = ControlSettings::kStickSmoothing;
 		L.dirty = true;
 	}
+	help("The stick preset for gamepads: finer near the centre, the wheel follows the stick in 70 ms. A wheel is not touched.");
+	ImGui::SameLine();
+	if (ImGui::Button("Linear##steer"))
+	{
+		c.stick_mode = 0; c.stick_sensitivity = 100; c.stick_return = 0; c.stick_linearity = 100; c.stick_smoothing = 0;
+		L.dirty = true;
+	}
+	help("The stick's position is the wheel's, straight and at once.");
 	ImGui::EndGroup();
 
 	ImGui::SameLine(ImGui::GetFontSize() * kGraphColumn);
@@ -538,10 +560,10 @@ void analog_steering(ControlsPage &L)
 	// turning while the stick is held and staying (or going back) when let go - in the game's menu as well, where the
 	// game's wheel holds still.
 	static float wheel = 0.0f;
-	if (!rel) wheel = steer_response(raw, shown, c);
+	const float frames = std::min(ImGui::GetIO().DeltaTime, 0.1f) * 60.0f;
+	if (!rel) wheel = stick ? stick_follow(wheel, steer_response(raw, shown, c), c.stick_smoothing, frames) : steer_response(raw, shown, c);
 	else
 	{
-		const float frames = std::min(ImGui::GetIO().DeltaTime, 0.1f) * 60.0f;
 		const float speed = steer_response(raw, shown, c);
 		if (speed != 0) wheel += speed * kStickTurnRate * frames;
 		else
@@ -646,6 +668,54 @@ void controls_ffb(ControlsPage &L)
 	ImGui::SetNextItemWidth(300 * L.scale);
 	edited(L, ImGui::SliderInt("Strength", &f.strength, 0, 300, "%d%%"));
 	help("Of everything sent to the wheel. The wheel's own driver strength still applies on top.");
+	static const char *const models[] = {"Arcade (the game's own force)", "Telemetry (from the car's state)"};
+	ImGui::SetNextItemWidth(300 * L.scale);
+	if (ImGui::Combo("Force model", &f.model, models, 2)) L.dirty = true;
+	help("Arcade: the force the cabinet's wheel got. Telemetry: built from the car itself - grip and speed, drifts, the engine, "
+	     "gear changes, hits from walls and other cars with their side, the road under the wheels. Outside a race (menus, attract) "
+	     "the game's own force stays.");
+	if (f.model == 1)
+	{
+		ImGui::SeparatorText("Telemetry effects (100% as designed)");
+		const auto notch = [&](const char *label, int &v, const char *tip) {
+			ImGui::SetNextItemWidth(300 * L.scale);
+			if (ImGui::SliderInt(label, &v, 0, 200, "%d%%"))
+			{
+				v = std::clamp((v + 2) / 5 * 5, 0, 200);   // rests in steps of 5
+				L.dirty = true;
+			}
+			if (ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(0)) { v = 100; L.dirty = true; }
+			// small notches under the slider: every 10%, a longer one at 0, 100 and 200
+			const ImVec2 a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
+			const float w = 300 * L.scale, grab = ImGui::GetStyle().GrabMinSize, pad = ImGui::GetStyle().FramePadding.x;
+			ImDrawList *dl = ImGui::GetWindowDrawList();
+			for (int k = 0; k <= 20; k++)
+			{
+				const float x = a.x + pad + grab * 0.5f + (w - 2 * pad - grab) * float(k) / 20.0f;
+				const float h = k % 10 == 0 ? 9.0f : k % 2 == 0 ? 6.0f : 4.0f;
+				dl->AddLine(ImVec2(x, b.y - h * L.scale), ImVec2(x, b.y), ImGui::GetColorU32(ImGuiCol_Text, k % 10 == 0 ? 0.9f : 0.55f), 1.5f * L.scale);
+			}
+			help(tip);
+		};
+		notch("Overall", f.master, "All telemetry effects together. Double-click a slider: back to 100%.");
+		notch("Self-aligning", f.aligning, "The front wheels' pull back towards where the car travels; grows with the speed.");
+		notch("Cornering load", f.cornering, "The wheel gets heavier with the sideways force in a corner.");
+		notch("Drift (counter-steer)", f.slip, "In a slide the wheel is drawn to the counter-steer: the angle the car slides at.");
+		notch("Traction loss", f.traction, "The wheel goes light and judders while the tyres slide or spin at the start.");
+		notch("Damping by speed", f.damping, "A light, speed dependent resistance against turning the wheel.");
+		notch("Resistance standing", f.standstill, "The wheel turns heavily while the car stands or crawls.");
+		notch("Engine", f.engine, "The engine's hum follows the revs.");
+		notch("Revving", f.rev, "Revved standing or slow (the start line): the wheel shakes with the revs, the rev limiter buzzes.");
+		notch("Gear changes", f.shift, "A short jolt at each gear change.");
+		notch("Collisions", f.collision, "Hard hits and sudden losses of speed: a kick to the side the car is thrown to.");
+		notch("Cars from the side", f.contact, "Another car pushes from the left or the right: the wheel is pushed that way.");
+		notch("Walls", f.wall, "Hitting and scraping along a wall: a kick, then the wheel is held away from the wall.");
+		notch("Road surface", f.surface, "The road's rumble, from the suspension: rougher ground shakes more, faster with the speed.");
+		notch("Bumps and landings", f.bump, "Road seams, kerbs and touching down after a jump.");
+		notch("Brakes", f.brake, "A light judder while braking hard at speed.");
+		notch("Game force outside a race", f.menu, "The game's own force in menus, attract and results.");
+		notch("Menu clicks", f.notches, "Choosing a car or a course: a short click each time the choice moves (with its sound), a short buzz on confirming. Nothing while the game loads.");
+	}
 	edited(L, ImGui::Checkbox("Invert direction", &f.invert));
 	ImGui::SameLine();
 	if (ImGui::Button("Detect direction"))

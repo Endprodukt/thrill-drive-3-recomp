@@ -6,6 +6,7 @@
 #include "runtime/ee_scheduler.h"
 #include "td3_factory.h"
 #include "td3_io.h"
+#include "td3_link.h"
 #include "td3_settings.h"
 
 #include <algorithm>
@@ -49,6 +50,8 @@ namespace
         FILE *f = nullptr;
         bool async = false; // mit SCE_NOWAIT geöffnet: sceRead meldet sofort die angeforderte Länge
         bool systemData = false; // data/system.afs
+        bool config = false;     // config.xml zum Schreiben: nach dem Schließen gehen die Optionen in thrilldrive3.ini
+        bool network = false;    // network.xml zum Schreiben: nach dem Schließen wieder die eigene NETWORK ID (Raum)
     };
     std::unordered_map<int32_t, File> g_files;
     constexpr int32_t kFirstFile = 0x100;
@@ -76,7 +79,8 @@ namespace
     }
 
     // Kalibrierung, wie das Spiel sie selbst schreibt, bei jedem Start neu: ein Lenkrad wird im Launcher eingestellt, nie
-    // hier. Die Anschläge (0..0xFFFF, Lenkung Mitte 0x8000) entsprechen td3_io.cpp; set = 7 heißt: Lenkung, Gas und Bremse sind kalibriert.
+    // hier. Die Anschläge entsprechen td3_io.cpp (0..0xFFFF, Mitte 0x8000). Die Lenkung hat den Rand, den die Kalibrierung
+    // des Spiels lässt (0x0889..0xF777): voller Einschlag kurz vor dem Anschlag. set = 7: Lenkung, Gas und Bremse kalibriert.
     constexpr uint8_t kHwParam[] = {
         0xA0, 0x21, 0x00, 0x00, 0x83, 0x01, 0x08, 0x68, 0x77, 0x70, 0x61, 0x72, 0x61, 0x6D, 0x00, 0x01,
         0x07, 0x61, 0x6E, 0x61, 0x6C, 0x6F, 0x67, 0x00, 0x06, 0x07, 0x62, 0x72, 0x61, 0x6B, 0x65, 0x31,
@@ -84,8 +88,8 @@ namespace
         0x00, 0x00, 0x00, 0xFE, 0x06, 0x07, 0x61, 0x63, 0x63, 0x65, 0x6C, 0x31, 0x00, 0x00, 0x00, 0xFF,
         0xFF, 0xFE, 0x06, 0x07, 0x61, 0x63, 0x63, 0x65, 0x6C, 0x30, 0x00, 0x00, 0x00, 0x00, 0x00, 0xFE,
         0x06, 0x07, 0x73, 0x74, 0x65, 0x65, 0x72, 0x32, 0x00, 0x00, 0x00, 0x80, 0x00, 0xFE, 0x06, 0x07,
-        0x73, 0x74, 0x65, 0x65, 0x72, 0x31, 0x00, 0x00, 0x00, 0xFF, 0xFF, 0xFE, 0x06, 0x07, 0x73, 0x74,
-        0x65, 0x65, 0x72, 0x30, 0x00, 0x00, 0x00, 0x00, 0x00, 0xFE, 0x06, 0x04, 0x73, 0x65, 0x74, 0x00,
+        0x73, 0x74, 0x65, 0x65, 0x72, 0x31, 0x00, 0x00, 0x00, 0xF7, 0x77, 0xFE, 0x06, 0x07, 0x73, 0x74,
+        0x65, 0x65, 0x72, 0x30, 0x00, 0x00, 0x00, 0x08, 0x89, 0xFE, 0x06, 0x04, 0x73, 0x65, 0x74, 0x00,
         0x00, 0x00, 0x00, 0x07, 0xFE, 0xFE, 0xFE, 0xFF,
     };
     void ensureCalibration(const fs::path &p)
@@ -134,7 +138,22 @@ namespace
         0x00, 0x13, 0x44, 0x34, 0x34, 0x3A, 0x4A, 0x3A, 0x41, 0x3A, 0x42, 0x3A, 0x32, 0x30, 0x30, 0x34,
         0x31, 0x32, 0x32, 0x37, 0x00, 0xFE, 0xFE, 0xFF,
     };
-    // Trägt die Sprache aus dem Launcher ein, einmal je Start; alles andere bleibt, wie es im Testmenü gewählt wurde.
+    // Trägt die Sprache und die Optionen des Testmenüs aus dem Launcher ein, einmal je Start; der Rest (Münzen, Netzwerk)
+    // bleibt, wie es im Testmenü gewählt wurde.
+    // Ein Spiel aus einem Raum des Launchers (TD3_LINK_ID): die Nummer gibt der Gastgeber, nur für diesen Start. Die eigene
+    // NETWORK ID kommt zurück, sobald das Spiel network.xml neu geschrieben hat (doClose).
+    int g_ownNetworkId = 0;
+    void applyRoomNetworkId(const fs::path &p)
+    {
+        static bool done = false;
+        const char *room = std::getenv("TD3_LINK_ID");
+        if (p.filename() != "network.xml" || done || !room || !*room)
+            return;
+        done = true;
+        g_ownNetworkId = td3::readNetworkId(p.string());
+        td3::writeNetworkId(p.string(), std::clamp(std::atoi(room), 1, 4));
+    }
+
     void applyLanguage(const fs::path &p)
     {
         static bool done = false;
@@ -150,17 +169,13 @@ namespace
             data.resize(std::fread(data.data(), 1, data.size(), f));
             std::fclose(f);
         }
-        // Name mit abschließender 0, dann das Byte mit dem Wert
-        constexpr char key[] = "language";
-        auto found = std::search(data.begin(), data.end(), std::begin(key), std::end(key));
-        if (data.end() - found <= static_cast<ptrdiff_t>(sizeof(key)))
-        {
-            data.assign(std::begin(kConfig), std::end(kConfig)); // leer oder beschädigt
-            found = std::search(data.begin(), data.end(), std::begin(key), std::end(key));
-        }
         td3::Settings settings;
         settings.load(td3::settingsPath());
-        found[sizeof(key)] = static_cast<uint8_t>(settings.language);
+        if (!settings.patchGameConfig(data))
+        {
+            data.assign(std::begin(kConfig), std::end(kConfig)); // leer oder beschädigt
+            settings.patchGameConfig(data);
+        }
         if (FILE *f = std::fopen(p.string().c_str(), "wb"))
         {
             std::fwrite(data.data(), 1, data.size(), f);
@@ -202,6 +217,7 @@ namespace
         if (!hostPath(name, p))
             return -1;
         ensureCalibration(p);
+        applyRoomNetworkId(p);
         applyLanguage(p);
         if (!write)
             ensureFactoryFile(p);
@@ -216,7 +232,7 @@ namespace
                 ++fd;
         std::printf("[td3:file] open %s %s -> %d\n", name, write ? "w" : "r", fd);
         if (f)
-            g_files[fd] = {f, false, p.filename() == "system.afs"};
+            g_files[fd] = {f, false, p.filename() == "system.afs", write && p.filename() == "config.xml", write && p.filename() == "network.xml"};
         return fd;
     }
 
@@ -230,9 +246,20 @@ namespace
     {
         const int32_t fd = static_cast<int32_t>(getRegU32(ctx, 4));
         FILE *f = file(fd);
+        const bool config = f && g_files[fd].config, network = f && g_files[fd].network;
         if (f)
             std::fclose(f);
         ret(ctx, g_files.erase(fd) ? 0 : -1);
+        // Im Testmenü geänderte Optionen gelten auch im Launcher (und umgekehrt trägt applyLanguage sie beim Start ein)
+        if (config)
+        {
+            td3::Settings settings;
+            if (settings.load(td3::settingsPath()) && settings.readGameConfig(td3::gameConfigPath()))
+                settings.save(td3::settingsPath());
+            td3::g_gameConfigChanged = true;
+        }
+        if (network && g_ownNetworkId)
+            td3::writeNetworkId(fs::path(td3::gameConfigPath()).replace_filename("network.xml").string(), g_ownNetworkId);
     }
 
     // Im englischen Hinweisbild "Please stand by" (sd_notice_e_01) steht unter dem Text noch der japanische in fast schwarzer
@@ -470,12 +497,12 @@ namespace
     }
 
     // ---- Netzwerk (Verbund mehrerer Automaten) ----------------------------------------------------
-    // Ein einzelner Automat am Netz: Das Spiel schickt alles per Rundruf und zählt seine eigenen, vom
-    // Netz zurückkommenden Pakete als Teilnehmer. Ohne sie wartet es vor dem Rennen endlos.
+    // Das Spiel schickt Rundrufe an 192.168.10.255 und antwortet dem Absender direkt; es zählt auch seine eigenen,
+    // vom Netz zurückkommenden Rundrufe als Teilnehmer, ohne sie wartet es vor dem Rennen endlos. Die eigenen Pakete
+    // bleiben hier, die für andere Automaten gehen über td3_link (Launcher, Network / Link), Absender 192.168.10.<ID>.
     constexpr uint32_t kNetReceive = 0x1048c0;
-    constexpr uint8_t kMac[6] = {0x00, 0x04, 0x1f, 0x00, 0x00, 0x01};
-    constexpr uint8_t kOwnIp[4] = {192, 168, 10, 1}, kBroadcastIp[4] = {192, 168, 10, 255};
-    std::deque<std::vector<uint8_t>> g_netPackets;
+    constexpr uint8_t kBroadcastIp[4] = {192, 168, 10, 255};
+    std::deque<td3::LinkPacket> g_netPackets; // eigene Pakete an sich selbst
     uint32_t g_netTimeoutMs = 10;
     bool g_netWaited = false;
 
@@ -483,7 +510,8 @@ namespace
     void netInfo(uint8_t *rdram, R5900Context *ctx, PS2Runtime *)
     {
         const bool mac = getRegU32(ctx, 4) == 1;
-        std::memcpy(ptr(rdram, getRegU32(ctx, 5)), mac ? kMac : kBroadcastIp, mac ? sizeof(kMac) : sizeof(kBroadcastIp));
+        const uint8_t macAddress[6] = {0x00, 0x04, 0x1f, 0x00, 0x00, td3::linkOwnId()}; // je Automat eine eigene
+        std::memcpy(ptr(rdram, getRegU32(ctx, 5)), mac ? macAddress : kBroadcastIp, mac ? sizeof(macAddress) : sizeof(kBroadcastIp));
         ret(ctx, 0);
     }
     void netOpen(uint8_t *, R5900Context *ctx, PS2Runtime *) { ret(ctx, 1); }
@@ -493,13 +521,16 @@ namespace
         ret(ctx, 0);
     }
 
-    // (Handle, Daten, Länge, IP, Port)
+    // (Handle, Daten, Länge, IP, Port); die IP als Wert, das letzte Byte ist die NETWORK ID oder 255
     void netSend(uint8_t *rdram, R5900Context *ctx, PS2Runtime *)
     {
         const uint8_t *data = ptr(rdram, getRegU32(ctx, 5));
         const uint32_t size = getRegU32(ctx, 6);
-        if (g_netPackets.size() < 64)
-            g_netPackets.emplace_back(data, data + size);
+        const uint8_t to = static_cast<uint8_t>(getRegU32(ctx, 7) >> 24), own = td3::linkOwnId();
+        if ((to == 255 || to == own) && g_netPackets.size() < 64)
+            g_netPackets.push_back({std::vector<uint8_t>(data, data + size), own});
+        if (to != own)
+            td3::linkSend(data, size, to);
         ret(ctx, static_cast<int32_t>(size));
     }
 
@@ -507,20 +538,31 @@ namespace
     // 0x80080006; der Aufrufer erledigt danach im selben Thread das Senden.
     void netReceive(uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt)
     {
-        if (g_netPackets.empty() && !std::exchange(g_netWaited, true))
+        td3::LinkPacket packet;
+        bool got = !g_netPackets.empty();
+        if (got)
+        {
+            packet = std::move(g_netPackets.front());
+            g_netPackets.pop_front();
+        }
+        else
+            got = td3::linkReceive(packet);
+        if (!got && !std::exchange(g_netWaited, true))
         {
             ctx->pc = kNetReceive; // danach erneut nachsehen
             rt->eeScheduler().delayCurrent(g_netTimeoutMs * 1000u);
+            return;
         }
         g_netWaited = false;
-        if (g_netPackets.empty())
+        if (!got)
             return ret(ctx, static_cast<int32_t>(0x80080006u));
-        const std::vector<uint8_t> packet = std::move(g_netPackets.front());
-        g_netPackets.pop_front();
-        const uint32_t size = std::min<uint32_t>(static_cast<uint32_t>(packet.size()), getRegU32(ctx, 6));
-        std::memcpy(ptr(rdram, getRegU32(ctx, 5)), packet.data(), size);
+        const uint32_t size = std::min<uint32_t>(static_cast<uint32_t>(packet.data.size()), getRegU32(ctx, 6));
+        std::memcpy(ptr(rdram, getRegU32(ctx, 5)), packet.data.data(), size);
         if (const uint32_t ip = getRegU32(ctx, 7))
-            std::memcpy(ptr(rdram, ip), kOwnIp, sizeof(kOwnIp));
+        {
+            const uint8_t sender[4] = {192, 168, 10, packet.from};
+            std::memcpy(ptr(rdram, ip), sender, sizeof(sender));
+        }
         ret(ctx, static_cast<int32_t>(size));
     }
 

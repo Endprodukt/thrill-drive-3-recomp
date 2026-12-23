@@ -8,8 +8,8 @@ New-Item -ItemType Directory -Force $obj | Out-Null
 . "$PSScriptRoot\vsenv.ps1"
 
 $imgui = "$deps\imgui-src"
-$sources = @("$root\launcher\main.cpp", "$root\launcher\disc.cpp", "$root\launcher\readout.cpp", "$root\src\td3_settings.cpp", "$root\src\td3_menu.cpp", "$root\src\td3_controls_page.cpp",
-    "$root\src\td3_controls.cpp", "$root\src\td3_devices.cpp", "$root\src\td3_sdl_pads.cpp", "$ps2\ps2xRuntime\src\lib\ps2_host_video.cpp",
+$sources = @("$root\launcher\main.cpp", "$root\launcher\disc.cpp", "$root\launcher\readout.cpp", "$root\src\td3_settings.cpp", "$root\src\td3_menu.cpp", "$root\src\td3_controls_page.cpp", "$root\src\td3_outputs.cpp", "$root\src\td3_link.cpp", "$root\src\td3_room.cpp", "$root\src\td3_waitroom.cpp", "$root\launcher\room_page.cpp",
+    "$root\src\td3_controls.cpp", "$root\src\td3_ffb_telemetry.cpp", "$root\src\td3_telemetry.cpp", "$root\src\td3_devices.cpp", "$root\src\td3_sdl_pads.cpp", "$ps2\ps2xRuntime\src\lib\ps2_host_video.cpp",
     "$imgui\imgui.cpp", "$imgui\imgui_draw.cpp", "$imgui\imgui_tables.cpp", "$imgui\imgui_widgets.cpp",
     "$imgui\backends\imgui_impl_win32.cpp", "$imgui\backends\imgui_impl_opengl3.cpp")
 $includes = @("$root\src", "$ps2\ps2xRuntime\include", $imgui, "$imgui\backends", "$root\third_party\SDL3\include", "$deps\raylib-src\src\external") | ForEach-Object { "/I$_" }

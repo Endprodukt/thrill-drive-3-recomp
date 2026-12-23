@@ -1,3 +1,21 @@
+diff --git a/ps2xIOP/CMakeLists.txt b/ps2xIOP/CMakeLists.txt
+index 660c9b8..701de20 100644
+--- a/ps2xIOP/CMakeLists.txt
++++ b/ps2xIOP/CMakeLists.txt
+@@ -44,6 +44,13 @@ target_include_directories(ps2_iop
+         ${CMAKE_CURRENT_SOURCE_DIR}/src
+ )
+ 
++# IOP modules of a game translated to C++ ahead of time (src/emulator/core/iop_blocks.h); without the file they are interpreted.
++set(PS2X_IOP_BLOCKS "" CACHE FILEPATH "C++ file with IOP modules translated ahead of time")
++if(PS2X_IOP_BLOCKS AND EXISTS "${PS2X_IOP_BLOCKS}")
++    target_sources(ps2_iop PRIVATE "${PS2X_IOP_BLOCKS}")
++    target_compile_definitions(ps2_iop PRIVATE PS2X_IOP_BLOCKS)
++endif()
++
+ add_library(ps2x::iop ALIAS ps2_iop)
+ 
+ if(PS2X_IOP_BUILD_TESTS)
 diff --git a/ps2xIOP/include/ps2x/iop/iop_host.h b/ps2xIOP/include/ps2x/iop/iop_host.h
 index da2bcbf..9b234ea 100644
 --- a/ps2xIOP/include/ps2x/iop/iop_host.h
@@ -27,6 +45,97 @@ index da2bcbf..9b234ea 100644
          virtual void log(LogLevel level, std::string_view message) = 0;
      };
  }
+diff --git a/ps2xIOP/src/emulator/core/iop_blocks.h b/ps2xIOP/src/emulator/core/iop_blocks.h
+new file mode 100644
+index 0000000..6e0fa6c
+--- /dev/null
++++ b/ps2xIOP/src/emulator/core/iop_blocks.h
+@@ -0,0 +1,85 @@
++#pragma once
++
++#include "iop_cpu.h"
++#include "iop_memory.h"
++
++#include <cstdint>
++#include <utility>
++#include <vector>
++
++// IOP modules translated to C++ ahead of time (tools/iop_recomp.py of the Thrill Drive 3 port). A block is a straight
++// run of instructions up to the next branch and its delay slot; its function does what the interpreter would do for
++// them and returns how many it executed. Whatever a block may not do itself (an access outside RAM, an exception) it
++// leaves to the interpreter: it stops in front of that instruction.
++namespace ps2x::iop::detail
++{
++    // What a block sees while it is compared with the interpreter (PS2X_IOP_VERIFY=1): reads come from RAM, writes are
++    // only noted, so that the interpreter can run the same instructions afterwards.
++    class IopShadowMemory
++    {
++    public:
++        explicit IopShadowMemory(const IopMemory &memory) : m_memory(memory) {}
++
++        [[nodiscard]] uint8_t read8(uint32_t address) const
++        {
++            const uint32_t phys = address & IopMemory::PhysicalMask;
++            for (auto write = m_writes.rbegin(); write != m_writes.rend(); ++write)
++                if (write->first == phys)
++                    return write->second;
++            return m_memory.read8(address);
++        }
++        [[nodiscard]] uint16_t read16(uint32_t address) const
++        {
++            return static_cast<uint16_t>(read8(address) | (read8(address + 1u) << 8u));
++        }
++        [[nodiscard]] uint32_t read32(uint32_t address) const
++        {
++            return read16(address) | (static_cast<uint32_t>(read16(address + 2u)) << 16u);
++        }
++        void write8(uint32_t address, uint8_t value) { m_writes.emplace_back(address & IopMemory::PhysicalMask, value); }
++        void write16(uint32_t address, uint16_t value)
++        {
++            write8(address, static_cast<uint8_t>(value));
++            write8(address + 1u, static_cast<uint8_t>(value >> 8u));
++        }
++        void write32(uint32_t address, uint32_t value)
++        {
++            write16(address, static_cast<uint16_t>(value));
++            write16(address + 2u, static_cast<uint16_t>(value >> 16u));
++        }
++        // Physical address and value of every byte written, in order.
++        [[nodiscard]] const std::vector<std::pair<uint32_t, uint8_t>> &writes() const noexcept { return m_writes; }
++
++    private:
++        const IopMemory &m_memory;
++        std::vector<std::pair<uint32_t, uint8_t>> m_writes;
++    };
++
++    struct IopBlock
++    {
++        uint32_t (*run)(IopCpuState &, IopMemory &);
++        uint32_t (*check)(IopCpuState &, IopShadowMemory &);
++        uint32_t firstReads; // registers the first instruction reads: a load still on its way to one of them needs the interpreter
++        uint8_t firstWrite;  // register the first instruction writes without loading, 0 if none
++        uint8_t length;      // instructions in the block
++    };
++
++    struct IopBlockModule
++    {
++        const char *name;
++        uint32_t begin; // the code as it lies in memory once the module is loaded
++        uint32_t end;
++        uint32_t hash;         // of that code; anything else there runs in the interpreter
++        const uint16_t *index; // per instruction: 1 + its block's index if a block starts there, else 0
++        const IopBlock *blocks;
++    };
++
++    struct IopBlockSet
++    {
++        const IopBlockModule *modules;
++        uint32_t count;
++    };
++
++    // Defined by the generated file (CMake: PS2X_IOP_BLOCKS), empty without one.
++    const IopBlockSet &iopTranslatedBlocks();
++}
 diff --git a/ps2xIOP/src/emulator/core/iop_kernel.cpp b/ps2xIOP/src/emulator/core/iop_kernel.cpp
 index 7a8f856..dfeb79f 100644
 --- a/ps2xIOP/src/emulator/core/iop_kernel.cpp
@@ -46,10 +155,99 @@ index 7a8f856..dfeb79f 100644
          {
              const uint64_t cycles = (static_cast<uint64_t>(cpu.gpr[4]) * kIopClockHz) / 1'000'000ull;
 diff --git a/ps2xIOP/src/emulator/core/iop_spu2.cpp b/ps2xIOP/src/emulator/core/iop_spu2.cpp
-index 4d4feff..23453aa 100644
+index 4d4feff..72373a1 100644
 --- a/ps2xIOP/src/emulator/core/iop_spu2.cpp
 +++ b/ps2xIOP/src/emulator/core/iop_spu2.cpp
-@@ -58,7 +58,31 @@ namespace ps2x::iop::detail
+@@ -1,8 +1,13 @@
+ #include "iop_spu2.h"
++#include "iop_spu2_gauss.h"
+ 
+ #include <algorithm>
+ #include <cstring>
+ 
++// Für das Spiel (Force Feedback an Menütönen): bei jedem Anschlag einer Stimme Kern, Stimme und Startadresse im SPU2-Speicher
++extern "C" void (*ps2x_spu2_keyon_hook)(uint32_t core, uint32_t voice, uint32_t startAddress);
++extern "C" void (*ps2x_spu2_keyon_hook)(uint32_t core, uint32_t voice, uint32_t startAddress) = nullptr;
++
+ namespace ps2x::iop::detail
+ {
+     namespace
+@@ -11,8 +16,11 @@ namespace ps2x::iop::detail
+ 
+         // Core-relative register offsets (bytes).
+         constexpr uint32_t kRegPmon = 0x180u;
++        constexpr uint32_t kRegNon = 0x184u;
+         constexpr uint32_t kRegVmixL = 0x188u;
++        constexpr uint32_t kRegVmixEL = 0x18Cu;
+         constexpr uint32_t kRegVmixR = 0x190u;
++        constexpr uint32_t kRegVmixER = 0x194u;
+         constexpr uint32_t kRegMmix = 0x198u;
+         constexpr uint32_t kRegAttr = 0x19Au;
+         constexpr uint32_t kRegIrqaHi = 0x19Cu;
+@@ -27,6 +35,31 @@ namespace ps2x::iop::detail
+         constexpr uint32_t kRegAdmas = 0x1B0u;
+         constexpr uint32_t kRegVoiceAddr = 0x1C0u;
+         constexpr uint32_t kRegVoiceAddrEnd = kRegVoiceAddr + IopSpu2::kVoicesPerCore * 12u;
++        // Reverb: the effect area and the buffer offsets inside it, each a 32-bit pair (high word first).
++        constexpr uint32_t kRegEsa = 0x2E0u;
++        constexpr uint32_t kRegApf1Size = 0x2E4u;
++        constexpr uint32_t kRegApf2Size = 0x2E8u;
++        constexpr uint32_t kRegSameLDst = 0x2ECu;
++        constexpr uint32_t kRegSameRDst = 0x2F0u;
++        constexpr uint32_t kRegComb1LSrc = 0x2F4u;
++        constexpr uint32_t kRegComb1RSrc = 0x2F8u;
++        constexpr uint32_t kRegComb2LSrc = 0x2FCu;
++        constexpr uint32_t kRegComb2RSrc = 0x300u;
++        constexpr uint32_t kRegSameLSrc = 0x304u;
++        constexpr uint32_t kRegSameRSrc = 0x308u;
++        constexpr uint32_t kRegDiffLDst = 0x30Cu;
++        constexpr uint32_t kRegDiffRDst = 0x310u;
++        constexpr uint32_t kRegComb3LSrc = 0x314u;
++        constexpr uint32_t kRegComb3RSrc = 0x318u;
++        constexpr uint32_t kRegComb4LSrc = 0x31Cu;
++        constexpr uint32_t kRegComb4RSrc = 0x320u;
++        constexpr uint32_t kRegDiffLSrc = 0x324u;
++        constexpr uint32_t kRegDiffRSrc = 0x328u;
++        constexpr uint32_t kRegApf1LDst = 0x32Cu;
++        constexpr uint32_t kRegApf1RDst = 0x330u;
++        constexpr uint32_t kRegApf2LDst = 0x334u;
++        constexpr uint32_t kRegApf2RDst = 0x338u;
++        constexpr uint32_t kRegEea = 0x33Cu; // high word only
+         constexpr uint32_t kRegEndxLo = 0x340u;
+         constexpr uint32_t kRegEndxHi = 0x342u;
+         constexpr uint32_t kRegStatx = 0x344u;
+@@ -36,12 +69,30 @@ namespace ps2x::iop::detail
+         constexpr uint32_t kCoreVolumeStride = 0x28u;
+         constexpr uint32_t kRegMvolL = 0x00u;
+         constexpr uint32_t kRegMvolR = 0x02u;
++        constexpr uint32_t kRegEvolL = 0x04u;
++        constexpr uint32_t kRegEvolR = 0x06u;
+         constexpr uint32_t kRegAvolL = 0x08u;
+         constexpr uint32_t kRegAvolR = 0x0Au;
+         constexpr uint32_t kRegBvolL = 0x0Cu;
+         constexpr uint32_t kRegBvolR = 0x0Eu;
++        // Reverb coefficients, signed 16-bit, in the same per-core block.
++        constexpr uint32_t kRegIirVol = 0x14u;
++        constexpr uint32_t kRegComb1Vol = 0x16u;
++        constexpr uint32_t kRegComb2Vol = 0x18u;
++        constexpr uint32_t kRegComb3Vol = 0x1Au;
++        constexpr uint32_t kRegComb4Vol = 0x1Cu;
++        constexpr uint32_t kRegWallVol = 0x1Eu;
++        constexpr uint32_t kRegApf1Vol = 0x20u;
++        constexpr uint32_t kRegApf2Vol = 0x22u;
++        constexpr uint32_t kRegInCoefL = 0x24u;
++        constexpr uint32_t kRegInCoefR = 0x26u;
+         constexpr uint32_t kRegIrqInfo = 0x7C2u;
+ 
++        constexpr uint16_t kAttrEffectEnable = 0x0080u;
++        constexpr uint32_t kReverbTaps = 39u;
++        constexpr int16_t kReverbFilter[kReverbTaps] = {-1, 0, 2, 0, -10, 0, 35, 0, -103, 0, 266, 0, -616, 0, 1332, 0, -2960, 0, 10246, 16384,
++                                                        10246, 0, -2960, 0, 1332, 0, -616, 0, 266, 0, -103, 0, 35, 0, -10, 0, 2, 0, -1};
++
+         constexpr uint16_t kAttrIrqEnable = 0x0040u;
+         constexpr uint16_t kAttrCoreEnable = 0x8000u;
+         constexpr uint16_t kStatxDmaReady = 0x0080u;
+@@ -58,7 +109,31 @@ namespace ps2x::iop::detail
              return std::clamp(value, -0x8000, 0x7FFF);
          }
  
@@ -82,7 +280,22 @@ index 4d4feff..23453aa 100644
          int32_t decodeVolume(uint16_t value)
          {
              if ((value & 0x8000u) == 0u)
-@@ -167,9 +191,9 @@ namespace ps2x::iop::detail
+@@ -111,6 +186,14 @@ namespace ps2x::iop::detail
+         m_irqInfo = 0u;
+         m_admaFrame = 0u;
+         m_events = 0u;
++        m_cycle = 0u;
++        // Until the driver sets them, the effect areas sit at the top of each core's megabyte.
++        for (uint32_t i = 0; i < 2u; ++i)
++        {
++            m_cores[i].regs[kRegEsa / 2u] = static_cast<uint16_t>(0xEu + i);
++            m_cores[i].regs[kRegEsa / 2u + 1u] = 0xFFF8u;
++            m_cores[i].regs[kRegEea / 2u] = static_cast<uint16_t>(0xEu + i);
++        }
+     }
+ 
+     uint32_t IopSpu2::takeEvents() noexcept
+@@ -167,9 +250,9 @@ namespace ps2x::iop::detail
              case 0x0A:
                  return static_cast<uint16_t>(voice.envelope);
              case 0x0C:
@@ -94,7 +307,7 @@ index 4d4feff..23453aa 100644
              default:
                  return core.regs[reg / 2u];
              }
-@@ -236,12 +260,10 @@ namespace ps2x::iop::detail
+@@ -236,12 +319,10 @@ namespace ps2x::iop::detail
              switch (reg & 0x0Fu)
              {
              case 0x00:
@@ -109,7 +322,22 @@ index 4d4feff..23453aa 100644
                  break;
              case 0x04:
                  voice.pitch = std::min<uint16_t>(value, 0x3FFFu);
-@@ -439,6 +461,28 @@ namespace ps2x::iop::detail
+@@ -360,9 +441,12 @@ namespace ps2x::iop::detail
+             voice.pitchCounter = 0u;
+             voice.sampleIndex = 28u;
+             voice.history = {};
+-            voice.previous = 0;
+-            voice.current = 0;
++            voice.fifo = {};
++            voice.primed = false;
++            voice.output = 0;
+             core.endFlags &= ~(1u << i);
++            if (ps2x_spu2_keyon_hook)
++                ps2x_spu2_keyon_hook(&core == &m_cores[1] ? 1u : 0u, i, voice.startAddress);
+         }
+     }
+ 
+@@ -439,6 +523,28 @@ namespace ps2x::iop::detail
          return voice.samples[voice.sampleIndex++];
      }
  
@@ -138,7 +366,7 @@ index 4d4feff..23453aa 100644
      void IopSpu2::tickEnvelope(Voice &voice)
      {
          const int32_t sustainLevel = static_cast<int32_t>(((voice.adsr1 & 0x0Fu) + 1u) * 0x800u);
-@@ -476,21 +520,8 @@ namespace ps2x::iop::detail
+@@ -476,21 +582,8 @@ namespace ps2x::iop::detail
              return;
          }
  
@@ -161,26 +389,257 @@ index 4d4feff..23453aa 100644
  
          switch (voice.phase)
          {
-@@ -624,10 +655,12 @@ namespace ps2x::iop::detail
-                     const int32_t sample = voice.previous + (((voice.current - voice.previous) * fraction) >> 12);
+@@ -602,33 +695,76 @@ namespace ps2x::iop::detail
+                 Core &core = m_cores[coreIndex];
+                 const uint32_t vmixL = core.regs[kRegVmixL / 2u] | (static_cast<uint32_t>(core.regs[kRegVmixL / 2u + 1u]) << 16u);
+                 const uint32_t vmixR = core.regs[kRegVmixR / 2u] | (static_cast<uint32_t>(core.regs[kRegVmixR / 2u + 1u]) << 16u);
++                const auto pair = [&](uint32_t reg) { return core.regs[reg / 2u] | (static_cast<uint32_t>(core.regs[reg / 2u + 1u]) << 16u); };
++                const uint32_t vmixEL = pair(kRegVmixEL), vmixER = pair(kRegVmixER);
++                const uint32_t pmon = pair(kRegPmon), non = pair(kRegNon);
+                 int32_t dryL = 0;
+                 int32_t dryR = 0;
++                int32_t wetL = 0;
++                int32_t wetR = 0;
+                 for (uint32_t i = 0; i < kVoicesPerCore; ++i)
+                 {
+                     Voice &voice = core.voices[i];
+                     if (voice.phase == Phase::Off)
++                    {
++                        voice.output = 0;
+                         continue;
+-
+-                    voice.pitchCounter += voice.pitch;
+-                    while (voice.pitchCounter >= 0x1000u && voice.phase != Phase::Off)
++                    }
++                    if (!voice.primed)
+                     {
+-                        voice.pitchCounter -= 0x1000u;
+-                        voice.previous = voice.current;
+-                        voice.current = nextSample(coreIndex, voice, i);
++                        // A keyed-on voice starts with its first four samples decoded.
++                        for (int16_t &sample : voice.fifo)
++                            sample = static_cast<int16_t>(nextSample(coreIndex, voice, i));
++                        voice.primed = true;
++                        if (voice.phase == Phase::Off)
++                        {
++                            voice.output = 0;
++                            continue;
++                        }
+                     }
+-                    if (voice.phase == Phase::Off)
+-                        continue;
+ 
+-                    const int32_t fraction = static_cast<int32_t>(voice.pitchCounter);
+-                    const int32_t sample = voice.previous + (((voice.current - voice.previous) * fraction) >> 12);
++                    int32_t sample = 0;
++                    if ((non & (1u << i)) != 0u)
++                    {
++                        sample = static_cast<int16_t>(core.noiseOut);
++                    }
++                    else
++                    {
++                        const auto &taps = kSpu2Gauss[(voice.pitchCounter & 0x0FF0u) >> 4u];
++                        for (uint32_t tap = 0; tap < 4u; ++tap)
++                            sample += (taps[tap] * voice.fifo[tap]) >> 15;
++                    }
                      const int32_t value = (sample * voice.envelope) >> 15;
++                    voice.output = value;
                      tickEnvelope(voice);
 +                    tickVolume(voice.volumeLeft);
 +                    tickVolume(voice.volumeRight);
++                    const int32_t left = (value * voice.volumeLeft.level) >> 15;
++                    const int32_t right = (value * voice.volumeRight.level) >> 15;
                      if ((vmixL & (1u << i)) != 0u)
 -                        dryL += (value * voice.volumeLeft) >> 15;
-+                        dryL += (value * voice.volumeLeft.level) >> 15;
++                        dryL += left;
                      if ((vmixR & (1u << i)) != 0u)
 -                        dryR += (value * voice.volumeRight) >> 15;
-+                        dryR += (value * voice.volumeRight.level) >> 15;
++                        dryR += right;
++                    if ((vmixEL & (1u << i)) != 0u)
++                        wetL += left;
++                    if ((vmixER & (1u << i)) != 0u)
++                        wetR += right;
++
++                    // Pitch modulation: the voice before this one bends the step.
++                    uint32_t step = voice.pitch;
++                    if (i != 0u && (pmon & (1u << i)) != 0u)
++                        step = static_cast<uint32_t>(std::clamp((static_cast<int32_t>(voice.pitch) * (32768 + core.voices[i - 1u].output)) >> 15, 0, 0x3FFF));
++                    voice.pitchCounter += step;
++                    while (voice.pitchCounter >= 0x1000u && voice.phase != Phase::Off)
++                    {
++                        voice.pitchCounter -= 0x1000u;
++                        voice.fifo[0] = voice.fifo[1];
++                        voice.fifo[1] = voice.fifo[2];
++                        voice.fifo[2] = voice.fifo[3];
++                        voice.fifo[3] = static_cast<int16_t>(nextSample(coreIndex, voice, i));
++                    }
                  }
++                tickNoise(core);
  
                  const uint32_t volumes = kCoreVolumeStride * coreIndex;
+                 const uint16_t mmix = core.regs[kRegMmix / 2u];
+@@ -652,6 +788,27 @@ namespace ps2x::iop::detail
+                 if (mmix & 0x0004u)
+                     right += extR;
+ 
++                // What goes into the effect: the voices' wet mix, the PCM input and the other core's output.
++                int32_t effectL = 0;
++                int32_t effectR = 0;
++                if (mmix & 0x0200u)
++                    effectL += clamp16(wetL);
++                if (mmix & 0x0100u)
++                    effectR += clamp16(wetR);
++                if (mmix & 0x0020u)
++                    effectL += inputL;
++                if (mmix & 0x0010u)
++                    effectR += inputR;
++                if (mmix & 0x0002u)
++                    effectL += extL;
++                if (mmix & 0x0001u)
++                    effectR += extR;
++                int32_t returnL = 0;
++                int32_t returnR = 0;
++                runReverb(coreIndex, effectL, effectR, returnL, returnR);
++                left += (returnL * plainVolume(volumes + kRegEvolL)) >> 15;
++                right += (returnR * plainVolume(volumes + kRegEvolR)) >> 15;
++
+                 // Core 0's output feeds core 1's external input; core 1's output is the DAC.
+                 const int32_t masteredL = clamp16((clamp16(left) * globalVolume(volumes + kRegMvolL)) >> 15);
+                 const int32_t masteredR = clamp16((clamp16(right) * globalVolume(volumes + kRegMvolR)) >> 15);
+@@ -664,6 +821,118 @@ namespace ps2x::iop::detail
+             out.push_back(static_cast<int16_t>(result[0]));
+             out.push_back(static_cast<int16_t>(result[1]));
+             m_admaFrame = (m_admaFrame + 1u) % kAdmaBlockFrames;
++            ++m_cycle;
++        }
++    }
++
++    // The noise generator of a core, clocked by ATTR bits 8-13 (as in PCSX2).
++    void IopSpu2::tickNoise(Core &core)
++    {
++        static constexpr uint8_t kAdd[64] = {1, 0, 0, 1, 0, 1, 1, 0, 1, 0, 0, 1, 0, 1, 1, 0, 1, 0, 0, 1, 0, 1, 1, 0, 1, 0, 0, 1, 0, 1, 1, 0,
++                                             0, 1, 1, 0, 1, 0, 0, 1, 0, 1, 1, 0, 1, 0, 0, 1, 0, 1, 1, 0, 1, 0, 0, 1, 0, 1, 1, 0, 1, 0, 0, 1};
++        static constexpr uint16_t kFrequency[5] = {0, 84, 140, 180, 210};
++        const uint32_t clock = (core.attr >> 8u) & 0x3Fu;
++        const uint32_t level = (0x8000u >> (clock >> 2u)) << 16u;
++
++        core.noiseCounter += 0x10000u;
++        core.noiseCounter += kFrequency[clock & 3u];
++        if ((core.noiseCounter & 0xFFFFu) >= kFrequency[4])
++        {
++            core.noiseCounter += 0x10000u;
++            core.noiseCounter -= kFrequency[clock & 3u];
++        }
++        if (level != 0u && core.noiseCounter >= level)
++        {
++            while (core.noiseCounter >= level)
++                core.noiseCounter -= level;
++            core.noiseOut = (core.noiseOut << 1u) | kAdd[(core.noiseOut >> 10u) & 63u];
++        }
++    }
++
++    // The reverb of the PS1's SPU, which the SPU2 has once per core (drhell's description, as PCSX2 runs it):
++    // the input is halved to 24 kHz, one channel per output sample goes through reflection, comb and all-pass
++    // stages kept in the effect area of the sound RAM, and the result is brought back to 48 kHz.
++    void IopSpu2::runReverb(uint32_t coreIndex, int32_t inLeft, int32_t inRight, int32_t &outLeft, int32_t &outRight)
++    {
++        Core &core = m_cores[coreIndex];
++        const auto pair = [&](uint32_t reg) { return (static_cast<uint32_t>(core.regs[reg / 2u]) << 16u) | core.regs[reg / 2u + 1u]; };
++        const uint32_t start = pair(kRegEsa) & 0x3FFFFFu;
++        const uint32_t end = ((static_cast<uint32_t>(core.regs[kRegEea / 2u]) << 16u) & 0x3FFFFFu) | 0xFFFFu;
++        outLeft = 0;
++        outRight = 0;
++        if (start >= end)
++            return;
++
++        Reverb &reverb = core.reverb;
++        const uint32_t position = reverb.position;
++        reverb.down[0][position] = reverb.down[0][position | 64u] = static_cast<int16_t>(clamp16(inLeft));
++        reverb.down[1][position] = reverb.down[1][position | 64u] = static_cast<int16_t>(clamp16(inRight));
++
++        const bool right = (m_cycle & 1u) != 0u;
++        const uint32_t size = end - start + 1u;
++        const auto at = [&](uint32_t offset) { return ((((m_cycle >> 1u) + offset) % size) + start) & kRamMask; };
++        const auto memory = [&](uint32_t address) { return static_cast<int32_t>(static_cast<int16_t>(m_ram[address])); };
++        const auto volume = [&](uint32_t reg) {
++            return static_cast<int32_t>(static_cast<int16_t>(m_globals[(kCoreVolumeStride * coreIndex + reg) / 2u]));
++        };
++        const auto mul = [](int32_t a, int32_t b) { return (a * b) >> 15; };
++
++        const uint32_t sameSrc = at(pair(right ? kRegSameRSrc : kRegSameLSrc));
++        const uint32_t sameDst = at(pair(right ? kRegSameRDst : kRegSameLDst));
++        const uint32_t samePrev = at(pair(right ? kRegSameRDst : kRegSameLDst) - 1u);
++        const uint32_t diffSrc = at(pair(right ? kRegDiffLSrc : kRegDiffRSrc));
++        const uint32_t diffDst = at(pair(right ? kRegDiffRDst : kRegDiffLDst));
++        const uint32_t diffPrev = at(pair(right ? kRegDiffRDst : kRegDiffLDst) - 1u);
++        const uint32_t comb1 = at(pair(right ? kRegComb1RSrc : kRegComb1LSrc));
++        const uint32_t comb2 = at(pair(right ? kRegComb2RSrc : kRegComb2LSrc));
++        const uint32_t comb3 = at(pair(right ? kRegComb3RSrc : kRegComb3LSrc));
++        const uint32_t comb4 = at(pair(right ? kRegComb4RSrc : kRegComb4LSrc));
++        const uint32_t apf1Dst = at(pair(right ? kRegApf1RDst : kRegApf1LDst));
++        const uint32_t apf1Src = at(pair(right ? kRegApf1RDst : kRegApf1LDst) - pair(kRegApf1Size));
++        const uint32_t apf2Dst = at(pair(right ? kRegApf2RDst : kRegApf2LDst));
++        const uint32_t apf2Src = at(pair(right ? kRegApf2RDst : kRegApf2LDst) - pair(kRegApf2Size));
++
++        // Downsample this channel's input (the newest sample joins the filter with the next call).
++        const uint32_t index = (position - kReverbTaps) & 63u;
++        int32_t filtered = 0;
++        for (uint32_t i = 0; i < kReverbTaps; ++i)
++            filtered += reverb.down[right ? 1u : 0u][index + i] * kReverbFilter[i];
++        const int32_t in = mul(volume(right ? kRegInCoefR : kRegInCoefL), clamp16(filtered >> 15));
++
++        const int32_t same = mul(volume(kRegIirVol), in + mul(volume(kRegWallVol), memory(sameSrc)) - memory(samePrev)) + memory(samePrev);
++        const int32_t diff = mul(volume(kRegIirVol), in + mul(volume(kRegWallVol), memory(diffSrc)) - memory(diffPrev)) + memory(diffPrev);
++        int32_t out = mul(volume(kRegComb1Vol), memory(comb1)) + mul(volume(kRegComb2Vol), memory(comb2)) +
++                      mul(volume(kRegComb3Vol), memory(comb3)) + mul(volume(kRegComb4Vol), memory(comb4));
++        const int32_t apf1 = out - mul(volume(kRegApf1Vol), memory(apf1Src));
++        out = memory(apf1Src) + mul(volume(kRegApf1Vol), apf1);
++        const int32_t apf2 = out - mul(volume(kRegApf2Vol), memory(apf2Src));
++        out = memory(apf2Src) + mul(volume(kRegApf2Vol), apf2);
++
++        // The effect always runs, but only writes its buffers while the core's effect bit is set.
++        if ((core.attr & kAttrEffectEnable) != 0u)
++        {
++            m_ram[sameDst] = static_cast<uint16_t>(clamp16(same));
++            m_ram[diffDst] = static_cast<uint16_t>(clamp16(diff));
++            m_ram[apf1Dst] = static_cast<uint16_t>(clamp16(apf1));
++            m_ram[apf2Dst] = static_cast<uint16_t>(clamp16(apf2));
++        }
++
++        const uint32_t channel = right ? 1u : 0u;
++        reverb.up[channel][position] = reverb.up[channel][position | 64u] = static_cast<int16_t>(clamp16(out));
++        reverb.up[channel ^ 1u][position] = reverb.up[channel ^ 1u][position | 64u] = 0;
++        reverb.position = (position + 1u) & 63u;
++
++        // Upsample: the same filter at twice the gain, since every other sample of a channel is zero.
++        const uint32_t upIndex = (reverb.position - kReverbTaps) & 63u;
++        int32_t left = 0;
++        int32_t rightOut = 0;
++        for (uint32_t i = 0; i < kReverbTaps; ++i)
++        {
++            const int32_t gain = std::clamp(kReverbFilter[i] * 2, -0x8000, 0x7FFF);
++            left += reverb.up[0][upIndex + i] * gain;
++            rightOut += reverb.up[1][upIndex + i] * gain;
+         }
++        outLeft = clamp16(left >> 15);
++        outRight = clamp16(rightOut >> 15);
+     }
+ }
 diff --git a/ps2xIOP/src/emulator/core/iop_spu2.h b/ps2xIOP/src/emulator/core/iop_spu2.h
-index 7a79c9f..e9a3ade 100644
+index 7a79c9f..99ef627 100644
 --- a/ps2xIOP/src/emulator/core/iop_spu2.h
 +++ b/ps2xIOP/src/emulator/core/iop_spu2.h
-@@ -72,12 +72,17 @@ namespace ps2x::iop::detail
+@@ -20,7 +20,8 @@ namespace ps2x::iop::detail
+ 
+     // SPU2 (0x1F900000-0x1F9007FF): two cores of 24 ADPCM voices, 2 MB sound RAM, AutoDMA PCM input
+     // and DMA channels 4/7. The disc's own libsd drives it, so voices, streams and IRQs behave as the
+-    // drivers expect. Reverb is not emulated: the effect return is left out of the mix.
++    // drivers expect. Voices are interpolated with the chip's Gaussian table, can be noise or pitch-modulated,
++    // and each core's reverb runs in its effect area of the sound RAM (algorithm and register map as in PCSX2).
+     class IopSpu2
+     {
+     public:
+@@ -72,12 +73,17 @@ namespace ps2x::iop::detail
              Release,
          };
  
@@ -202,7 +661,38 @@ index 7a79c9f..e9a3ade 100644
              uint16_t pitch = 0u;
              uint16_t adsr1 = 0u;
              uint16_t adsr2 = 0u;
-@@ -132,6 +137,8 @@ namespace ps2x::iop::detail
+@@ -97,8 +103,18 @@ namespace ps2x::iop::detail
+             uint32_t sampleIndex = 28u;
+             std::array<int16_t, 28> samples{};
+             AdpcmHistory history;
+-            int32_t previous = 0;
+-            int32_t current = 0;
++            // The last four decoded samples, oldest first, for the Gaussian interpolation.
++            std::array<int16_t, 4> fifo{};
++            bool primed = false;
++            int32_t output = 0; // after the envelope: modulates the next voice's pitch (PMON)
++        };
++
++        // Reverb runs at 24 kHz, one channel per output sample, behind a 39-tap half-band filter each way.
++        struct Reverb
++        {
++            std::array<std::array<int16_t, 128>, 2> down{};
++            std::array<std::array<int16_t, 128>, 2> up{};
++            uint32_t position = 0u;
+         };
+ 
+         struct AutoDma
+@@ -122,6 +138,9 @@ namespace ps2x::iop::detail
+             std::array<int16_t, kAdmaBlockFrames> inputLeft{};
+             std::array<int16_t, kAdmaBlockFrames> inputRight{};
+             uint32_t admaHalf = 0u;
++            Reverb reverb;
++            uint32_t noiseCounter = 0u;
++            uint32_t noiseOut = 0u;
+         };
+ 
+         [[nodiscard]] uint16_t readCore(uint32_t core, uint32_t reg);
+@@ -132,8 +151,13 @@ namespace ps2x::iop::detail
          void checkIrqAll(uint32_t start, uint32_t count);
          void loadBlock(uint32_t coreIndex, Voice &voice, uint32_t voiceIndex);
          int32_t nextSample(uint32_t coreIndex, Voice &voice, uint32_t voiceIndex);
@@ -210,7 +700,294 @@ index 7a79c9f..e9a3ade 100644
 +        static void tickVolume(Volume &volume);
          static void tickEnvelope(Voice &voice);
          void pullAdmaBlock(uint32_t coreIndex);
++        void tickNoise(Core &core);
++        // Feeds one stereo sample into a core's reverb and returns the effect's output (before EVOL).
++        void runReverb(uint32_t coreIndex, int32_t inLeft, int32_t inRight, int32_t &outLeft, int32_t &outRight);
          // MVOL uses the voice volume format (15-bit, optional sweep); AVOL/BVOL are plain signed 16-bit.
+         [[nodiscard]] int32_t globalVolume(uint32_t reg) const;
+         [[nodiscard]] int32_t plainVolume(uint32_t reg) const;
+@@ -144,6 +168,7 @@ namespace ps2x::iop::detail
+         std::array<uint16_t, 0x50> m_globals{}; // 0x760-0x7FF
+         uint16_t m_irqInfo = 0u;
+         uint32_t m_admaFrame = 0u;
++        uint32_t m_cycle = 0u; // output samples since reset: the reverb's place in its effect area
+         uint32_t m_events = 0u;
+     };
+ }
+diff --git a/ps2xIOP/src/emulator/core/iop_spu2_gauss.h b/ps2xIOP/src/emulator/core/iop_spu2_gauss.h
+new file mode 100644
+index 0000000..8253c89
+--- /dev/null
++++ b/ps2xIOP/src/emulator/core/iop_spu2_gauss.h
+@@ -0,0 +1,268 @@
++#pragma once
++
++#include <array>
++#include <cstdint>
++
++// The SPU2's four-tap Gaussian interpolation, indexed by [phase][tap] with tap 0 on the oldest sample.
++// Values as in PCSX2 (pcsx2/SPU2/interpolate_table.h, GPL-3.0+; generator by Near, with credit to nocash and Ryphecha).
++namespace ps2x::iop::detail
++{
++    inline constexpr std::array<std::array<int16_t, 4>, 256> kSpu2Gauss = {{
++        {0x12C7, 0x59B3, 0x1307, -0x0001},
++        {0x1288, 0x59B2, 0x1347, -0x0001},
++        {0x1249, 0x59B0, 0x1388, -0x0001},
++        {0x120B, 0x59AD, 0x13C9, -0x0001},
++        {0x11CD, 0x59A9, 0x140B, -0x0001},
++        {0x118F, 0x59A4, 0x144D, -0x0001},
++        {0x1153, 0x599E, 0x1490, -0x0001},
++        {0x1116, 0x5997, 0x14D4, -0x0001},
++        {0x10DB, 0x598F, 0x1517, -0x0001},
++        {0x109F, 0x5986, 0x155C, -0x0001},
++        {0x1065, 0x597C, 0x15A0, -0x0001},
++        {0x102A, 0x5971, 0x15E6, -0x0001},
++        {0x0FF1, 0x5965, 0x162C, -0x0001},
++        {0x0FB7, 0x5958, 0x1672, -0x0001},
++        {0x0F7F, 0x5949, 0x16B9, -0x0001},
++        {0x0F46, 0x593A, 0x1700, -0x0001},
++        {0x0F0F, 0x592A, 0x1747, 0x0000},
++        {0x0ED7, 0x5919, 0x1790, 0x0000},
++        {0x0EA1, 0x5907, 0x17D8, 0x0000},
++        {0x0E6B, 0x58F4, 0x1821, 0x0000},
++        {0x0E35, 0x58E0, 0x186B, 0x0000},
++        {0x0E00, 0x58CB, 0x18B5, 0x0000},
++        {0x0DCB, 0x58B5, 0x1900, 0x0000},
++        {0x0D97, 0x589E, 0x194B, 0x0001},
++        {0x0D63, 0x5886, 0x1996, 0x0001},
++        {0x0D30, 0x586D, 0x19E2, 0x0001},
++        {0x0CFD, 0x5853, 0x1A2E, 0x0001},
++        {0x0CCB, 0x5838, 0x1A7B, 0x0002},
++        {0x0C99, 0x581C, 0x1AC8, 0x0002},
++        {0x0C68, 0x57FF, 0x1B16, 0x0002},
++        {0x0C38, 0x57E2, 0x1B64, 0x0003},
++        {0x0C07, 0x57C3, 0x1BB3, 0x0003},
++        {0x0BD8, 0x57A3, 0x1C02, 0x0003},
++        {0x0BA9, 0x5782, 0x1C51, 0x0004},
++        {0x0B7A, 0x5761, 0x1CA1, 0x0004},
++        {0x0B4C, 0x573E, 0x1CF1, 0x0005},
++        {0x0B1E, 0x571B, 0x1D42, 0x0005},
++        {0x0AF1, 0x56F6, 0x1D93, 0x0006},
++        {0x0AC4, 0x56D1, 0x1DE5, 0x0007},
++        {0x0A98, 0x56AB, 0x1E37, 0x0007},
++        {0x0A6C, 0x5684, 0x1E89, 0x0008},
++        {0x0A40, 0x565B, 0x1EDC, 0x0009},
++        {0x0A16, 0x5632, 0x1F2F, 0x0009},
++        {0x09EB, 0x5609, 0x1F82, 0x000A},
++        {0x09C1, 0x55DE, 0x1FD6, 0x000B},
++        {0x0998, 0x55B2, 0x202A, 0x000C},
++        {0x096F, 0x5585, 0x207F, 0x000D},
++        {0x0946, 0x5558, 0x20D4, 0x000E},
++        {0x091E, 0x5529, 0x2129, 0x000F},
++        {0x08F7, 0x54FA, 0x217F, 0x0010},
++        {0x08D0, 0x54CA, 0x21D5, 0x0011},
++        {0x08A9, 0x5499, 0x222C, 0x0012},
++        {0x0883, 0x5467, 0x2282, 0x0013},
++        {0x085D, 0x5434, 0x22DA, 0x0015},
++        {0x0838, 0x5401, 0x2331, 0x0016},
++        {0x0813, 0x53CC, 0x2389, 0x0018},
++        {0x07EF, 0x5397, 0x23E1, 0x0019},
++        {0x07CB, 0x5361, 0x2439, 0x001B},
++        {0x07A7, 0x532A, 0x2492, 0x001C},
++        {0x0784, 0x52F3, 0x24EB, 0x001E},
++        {0x0762, 0x52BA, 0x2545, 0x0020},
++        {0x0740, 0x5281, 0x259E, 0x0021},
++        {0x071E, 0x5247, 0x25F8, 0x0023},
++        {0x06FD, 0x520C, 0x2653, 0x0025},
++        {0x06DC, 0x51D0, 0x26AD, 0x0027},
++        {0x06BB, 0x5194, 0x2708, 0x0029},
++        {0x069B, 0x5156, 0x2763, 0x002C},
++        {0x067C, 0x5118, 0x27BE, 0x002E},
++        {0x065C, 0x50DA, 0x281A, 0x0030},
++        {0x063E, 0x509A, 0x2876, 0x0033},
++        {0x061F, 0x505A, 0x28D2, 0x0035},
++        {0x0601, 0x5019, 0x292E, 0x0038},
++        {0x05E4, 0x4FD7, 0x298B, 0x003A},
++        {0x05C7, 0x4F95, 0x29E7, 0x003D},
++        {0x05AA, 0x4F52, 0x2A44, 0x0040},
++        {0x058E, 0x4F0E, 0x2AA1, 0x0043},
++        {0x0572, 0x4EC9, 0x2AFF, 0x0046},
++        {0x0556, 0x4E84, 0x2B5C, 0x0049},
++        {0x053B, 0x4E3E, 0x2BBA, 0x004D},
++        {0x0520, 0x4DF7, 0x2C18, 0x0050},
++        {0x0506, 0x4DB0, 0x2C76, 0x0054},
++        {0x04EC, 0x4D68, 0x2CD4, 0x0057},
++        {0x04D2, 0x4D20, 0x2D33, 0x005B},
++        {0x04B9, 0x4CD7, 0x2D91, 0x005F},
++        {0x04A0, 0x4C8D, 0x2DF0, 0x0063},
++        {0x0488, 0x4C42, 0x2E4F, 0x0067},
++        {0x0470, 0x4BF7, 0x2EAE, 0x006B},
++        {0x0458, 0x4BAC, 0x2F0D, 0x006F},
++        {0x0441, 0x4B5F, 0x2F6C, 0x0074},
++        {0x042A, 0x4B13, 0x2FCC, 0x0078},
++        {0x0413, 0x4AC5, 0x302B, 0x007D},
++        {0x03FC, 0x4A77, 0x308B, 0x0082},
++        {0x03E7, 0x4A29, 0x30EA, 0x0087},
++        {0x03D1, 0x49D9, 0x314A, 0x008C},
++        {0x03BC, 0x498A, 0x31AA, 0x0091},
++        {0x03A7, 0x493A, 0x3209, 0x0096},
++        {0x0392, 0x48E9, 0x3269, 0x009C},
++        {0x037E, 0x4898, 0x32C9, 0x00A1},
++        {0x036A, 0x4846, 0x3329, 0x00A7},
++        {0x0356, 0x47F4, 0x3389, 0x00AD},
++        {0x0343, 0x47A1, 0x33E9, 0x00B3},
++        {0x0330, 0x474E, 0x3449, 0x00BA},
++        {0x031D, 0x46FA, 0x34A9, 0x00C0},
++        {0x030B, 0x46A6, 0x3509, 0x00C7},
++        {0x02F9, 0x4651, 0x3569, 0x00CD},
++        {0x02E7, 0x45FC, 0x35C9, 0x00D4},
++        {0x02D6, 0x45A6, 0x3629, 0x00DB},
++        {0x02C4, 0x4550, 0x3689, 0x00E3},
++        {0x02B4, 0x44FA, 0x36E8, 0x00EA},
++        {0x02A3, 0x44A3, 0x3748, 0x00F2},
++        {0x0293, 0x444C, 0x37A8, 0x00FA},
++        {0x0283, 0x43F4, 0x3807, 0x0101},
++        {0x0273, 0x439C, 0x3867, 0x010A},
++        {0x0264, 0x4344, 0x38C6, 0x0112},
++        {0x0255, 0x42EB, 0x3926, 0x011B},
++        {0x0246, 0x4292, 0x3985, 0x0123},
++        {0x0237, 0x4239, 0x39E4, 0x012C},
++        {0x0229, 0x41DF, 0x3A43, 0x0135},
++        {0x021B, 0x4185, 0x3AA2, 0x013F},
++        {0x020D, 0x412A, 0x3B00, 0x0148},
++        {0x0200, 0x40D0, 0x3B5F, 0x0152},
++        {0x01F2, 0x4074, 0x3BBD, 0x015C},
++        {0x01E5, 0x4019, 0x3C1B, 0x0166},
++        {0x01D9, 0x3FBD, 0x3C79, 0x0171},
++        {0x01CC, 0x3F62, 0x3CD7, 0x017B},
++        {0x01C0, 0x3F05, 0x3D35, 0x0186},
++        {0x01B4, 0x3EA9, 0x3D92, 0x0191},
++        {0x01A8, 0x3E4C, 0x3DEF, 0x019C},
++        {0x019C, 0x3DEF, 0x3E4C, 0x01A8},
++        {0x0191, 0x3D92, 0x3EA9, 0x01B4},
++        {0x0186, 0x3D35, 0x3F05, 0x01C0},
++        {0x017B, 0x3CD7, 0x3F62, 0x01CC},
++        {0x0171, 0x3C79, 0x3FBD, 0x01D9},
++        {0x0166, 0x3C1B, 0x4019, 0x01E5},
++        {0x015C, 0x3BBD, 0x4074, 0x01F2},
++        {0x0152, 0x3B5F, 0x40D0, 0x0200},
++        {0x0148, 0x3B00, 0x412A, 0x020D},
++        {0x013F, 0x3AA2, 0x4185, 0x021B},
++        {0x0135, 0x3A43, 0x41DF, 0x0229},
++        {0x012C, 0x39E4, 0x4239, 0x0237},
++        {0x0123, 0x3985, 0x4292, 0x0246},
++        {0x011B, 0x3926, 0x42EB, 0x0255},
++        {0x0112, 0x38C6, 0x4344, 0x0264},
++        {0x010A, 0x3867, 0x439C, 0x0273},
++        {0x0101, 0x3807, 0x43F4, 0x0283},
++        {0x00FA, 0x37A8, 0x444C, 0x0293},
++        {0x00F2, 0x3748, 0x44A3, 0x02A3},
++        {0x00EA, 0x36E8, 0x44FA, 0x02B4},
++        {0x00E3, 0x3689, 0x4550, 0x02C4},
++        {0x00DB, 0x3629, 0x45A6, 0x02D6},
++        {0x00D4, 0x35C9, 0x45FC, 0x02E7},
++        {0x00CD, 0x3569, 0x4651, 0x02F9},
++        {0x00C7, 0x3509, 0x46A6, 0x030B},
++        {0x00C0, 0x34A9, 0x46FA, 0x031D},
++        {0x00BA, 0x3449, 0x474E, 0x0330},
++        {0x00B3, 0x33E9, 0x47A1, 0x0343},
++        {0x00AD, 0x3389, 0x47F4, 0x0356},
++        {0x00A7, 0x3329, 0x4846, 0x036A},
++        {0x00A1, 0x32C9, 0x4898, 0x037E},
++        {0x009C, 0x3269, 0x48E9, 0x0392},
++        {0x0096, 0x3209, 0x493A, 0x03A7},
++        {0x0091, 0x31AA, 0x498A, 0x03BC},
++        {0x008C, 0x314A, 0x49D9, 0x03D1},
++        {0x0087, 0x30EA, 0x4A29, 0x03E7},
++        {0x0082, 0x308B, 0x4A77, 0x03FC},
++        {0x007D, 0x302B, 0x4AC5, 0x0413},
++        {0x0078, 0x2FCC, 0x4B13, 0x042A},
++        {0x0074, 0x2F6C, 0x4B5F, 0x0441},
++        {0x006F, 0x2F0D, 0x4BAC, 0x0458},
++        {0x006B, 0x2EAE, 0x4BF7, 0x0470},
++        {0x0067, 0x2E4F, 0x4C42, 0x0488},
++        {0x0063, 0x2DF0, 0x4C8D, 0x04A0},
++        {0x005F, 0x2D91, 0x4CD7, 0x04B9},
++        {0x005B, 0x2D33, 0x4D20, 0x04D2},
++        {0x0057, 0x2CD4, 0x4D68, 0x04EC},
++        {0x0054, 0x2C76, 0x4DB0, 0x0506},
++        {0x0050, 0x2C18, 0x4DF7, 0x0520},
++        {0x004D, 0x2BBA, 0x4E3E, 0x053B},
++        {0x0049, 0x2B5C, 0x4E84, 0x0556},
++        {0x0046, 0x2AFF, 0x4EC9, 0x0572},
++        {0x0043, 0x2AA1, 0x4F0E, 0x058E},
++        {0x0040, 0x2A44, 0x4F52, 0x05AA},
++        {0x003D, 0x29E7, 0x4F95, 0x05C7},
++        {0x003A, 0x298B, 0x4FD7, 0x05E4},
++        {0x0038, 0x292E, 0x5019, 0x0601},
++        {0x0035, 0x28D2, 0x505A, 0x061F},
++        {0x0033, 0x2876, 0x509A, 0x063E},
++        {0x0030, 0x281A, 0x50DA, 0x065C},
++        {0x002E, 0x27BE, 0x5118, 0x067C},
++        {0x002C, 0x2763, 0x5156, 0x069B},
++        {0x0029, 0x2708, 0x5194, 0x06BB},
++        {0x0027, 0x26AD, 0x51D0, 0x06DC},
++        {0x0025, 0x2653, 0x520C, 0x06FD},
++        {0x0023, 0x25F8, 0x5247, 0x071E},
++        {0x0021, 0x259E, 0x5281, 0x0740},
++        {0x0020, 0x2545, 0x52BA, 0x0762},
++        {0x001E, 0x24EB, 0x52F3, 0x0784},
++        {0x001C, 0x2492, 0x532A, 0x07A7},
++        {0x001B, 0x2439, 0x5361, 0x07CB},
++        {0x0019, 0x23E1, 0x5397, 0x07EF},
++        {0x0018, 0x2389, 0x53CC, 0x0813},
++        {0x0016, 0x2331, 0x5401, 0x0838},
++        {0x0015, 0x22DA, 0x5434, 0x085D},
++        {0x0013, 0x2282, 0x5467, 0x0883},
++        {0x0012, 0x222C, 0x5499, 0x08A9},
++        {0x0011, 0x21D5, 0x54CA, 0x08D0},
++        {0x0010, 0x217F, 0x54FA, 0x08F7},
++        {0x000F, 0x2129, 0x5529, 0x091E},
++        {0x000E, 0x20D4, 0x5558, 0x0946},
++        {0x000D, 0x207F, 0x5585, 0x096F},
++        {0x000C, 0x202A, 0x55B2, 0x0998},
++        {0x000B, 0x1FD6, 0x55DE, 0x09C1},
++        {0x000A, 0x1F82, 0x5609, 0x09EB},
++        {0x0009, 0x1F2F, 0x5632, 0x0A16},
++        {0x0009, 0x1EDC, 0x565B, 0x0A40},
++        {0x0008, 0x1E89, 0x5684, 0x0A6C},
++        {0x0007, 0x1E37, 0x56AB, 0x0A98},
++        {0x0007, 0x1DE5, 0x56D1, 0x0AC4},
++        {0x0006, 0x1D93, 0x56F6, 0x0AF1},
++        {0x0005, 0x1D42, 0x571B, 0x0B1E},
++        {0x0005, 0x1CF1, 0x573E, 0x0B4C},
++        {0x0004, 0x1CA1, 0x5761, 0x0B7A},
++        {0x0004, 0x1C51, 0x5782, 0x0BA9},
++        {0x0003, 0x1C02, 0x57A3, 0x0BD8},
++        {0x0003, 0x1BB3, 0x57C3, 0x0C07},
++        {0x0003, 0x1B64, 0x57E2, 0x0C38},
++        {0x0002, 0x1B16, 0x57FF, 0x0C68},
++        {0x0002, 0x1AC8, 0x581C, 0x0C99},
++        {0x0002, 0x1A7B, 0x5838, 0x0CCB},
++        {0x0001, 0x1A2E, 0x5853, 0x0CFD},
++        {0x0001, 0x19E2, 0x586D, 0x0D30},
++        {0x0001, 0x1996, 0x5886, 0x0D63},
++        {0x0001, 0x194B, 0x589E, 0x0D97},
++        {0x0000, 0x1900, 0x58B5, 0x0DCB},
++        {0x0000, 0x18B5, 0x58CB, 0x0E00},
++        {0x0000, 0x186B, 0x58E0, 0x0E35},
++        {0x0000, 0x1821, 0x58F4, 0x0E6B},
++        {0x0000, 0x17D8, 0x5907, 0x0EA1},
++        {0x0000, 0x1790, 0x5919, 0x0ED7},
++        {0x0000, 0x1747, 0x592A, 0x0F0F},
++        {-0x0001, 0x1700, 0x593A, 0x0F46},
++        {-0x0001, 0x16B9, 0x5949, 0x0F7F},
++        {-0x0001, 0x1672, 0x5958, 0x0FB7},
++        {-0x0001, 0x162C, 0x5965, 0x0FF1},
++        {-0x0001, 0x15E6, 0x5971, 0x102A},
++        {-0x0001, 0x15A0, 0x597C, 0x1065},
++        {-0x0001, 0x155C, 0x5986, 0x109F},
++        {-0x0001, 0x1517, 0x598F, 0x10DB},
++        {-0x0001, 0x14D4, 0x5997, 0x1116},
++        {-0x0001, 0x1490, 0x599E, 0x1153},
++        {-0x0001, 0x144D, 0x59A4, 0x118F},
++        {-0x0001, 0x140B, 0x59A9, 0x11CD},
++        {-0x0001, 0x13C9, 0x59AD, 0x120B},
++        {-0x0001, 0x1388, 0x59B0, 0x1249},
++        {-0x0001, 0x1347, 0x59B2, 0x1288},
++        {-0x0001, 0x1307, 0x59B3, 0x12C7},
++    }};
++}
 diff --git a/ps2xIOP/src/emulator/imports/iop_sysmem.cpp b/ps2xIOP/src/emulator/imports/iop_sysmem.cpp
 index 2c8d8f7..f2003f0 100644
 --- a/ps2xIOP/src/emulator/imports/iop_sysmem.cpp
@@ -241,10 +1018,26 @@ index 2c8d8f7..f2003f0 100644
          }
          case 15:
 diff --git a/ps2xIOP/src/emulator/iop_emulator.cpp b/ps2xIOP/src/emulator/iop_emulator.cpp
-index 0baa4ca..598553a 100644
+index 0baa4ca..71b72b2 100644
 --- a/ps2xIOP/src/emulator/iop_emulator.cpp
 +++ b/ps2xIOP/src/emulator/iop_emulator.cpp
-@@ -90,11 +90,15 @@ namespace ps2x::iop::detail
+@@ -1,6 +1,7 @@
+ #include "iop_emulator.h"
+ #include "imports/iop_cdvd.h"
+ #include "imports/iop_dmacman.h"
++#include "core/iop_blocks.h"
+ #include "core/iop_cpu.h"
+ #include "imports/iop_heaplib.h"
+ #include "imports/iop_imports.h"
+@@ -19,6 +20,7 @@
+ #include "iop_emulator_const.h"
+ 
+ #include <algorithm>
++#include <cstdlib>
+ #include <functional>
+ #include <cctype>
+ #include <map>
+@@ -90,11 +92,15 @@ namespace ps2x::iop::detail
              uint32_t gp = 0;
          };
  
@@ -260,7 +1053,7 @@ index 0baa4ca..598553a 100644
          };
  
          explicit Impl(IopHost &hostRef)
-@@ -139,6 +143,7 @@ namespace ps2x::iop::detail
+@@ -139,6 +145,7 @@ namespace ps2x::iop::detail
              spu2Output.clear();
              totalInstructions = 0;
              eeCycleCarry = 0;
@@ -268,7 +1061,7 @@ index 0baa4ca..598553a 100644
              activeCpu = nullptr;
              lastError.clear();
              servicingDmaInterrupts = false;
-@@ -293,6 +298,11 @@ namespace ps2x::iop::detail
+@@ -293,6 +300,11 @@ namespace ps2x::iop::detail
  
              if (iequals(call.library, "thbase") || iequals(call.library, "threadman"))
              {
@@ -280,7 +1073,269 @@ index 0baa4ca..598553a 100644
                  return kernel.dispatchThreadImport(call.ordinal, cpu, totalCycles)
                             ? ImportDisposition::Handled
                             : ImportDisposition::Missing;
-@@ -508,7 +518,8 @@ namespace ps2x::iop::detail
+@@ -425,6 +437,8 @@ namespace ps2x::iop::detail
+             }
+             if (checkInterrupt(cpu))
+                 return true;
++            if (cpu.pc == kSdProcBatch && fastSdProcBatch(cpu))
++                return true;
+ 
+             // Import stubs are 'jr ra' followed by the ordinal; skip the registry for every other instruction.
+             constexpr uint32_t kJrRa = 0x03E00008u;
+@@ -443,6 +457,9 @@ namespace ps2x::iop::detail
+                 }
+             }
+ 
++            if (runTranslated(cpu))
++                return !cpu.stopped;
++
+             const bool running = cpuCore.executeInstruction(cpu);
+             schedulePendingDma();
+             ++totalInstructions;
+@@ -450,21 +467,241 @@ namespace ps2x::iop::detail
+             return running;
+         }
+ 
++        // IOP modules translated to C++ ahead of time (core/iop_blocks.h). A block runs only where the interpreter
++        // would have run the same instructions without looking up: no alarm, DMA end or time slice ends inside it, and
++        // it never touches hardware, so no interrupt can arise in it either. Registers, memory and the count of cycles
++        // come out the same. PS2X_IOP_BLOCKS=0 turns the blocks off; PS2X_IOP_VERIFY=1 runs every block on a copy
++        // first, then the interpreter, and reports any difference.
++        std::vector<int> blockModuleKnown; // per module: 0 not checked yet, 1 the expected code, -1 anything else
++        int blockMode = -1;                // -1 not read yet, 0 off, 1 on, 2 compare with the interpreter
++        uint64_t blockLimit = 0;           // totalInstructions at which the running time slice ends
++        uint64_t blocksVerified = 0;
++        uint64_t blocksWrong = 0;
++
++        const IopBlock *translatedBlock(const CpuState &cpu)
++        {
++            const IopBlockSet &set = iopTranslatedBlocks();
++            if (blockMode < 0)
++            {
++                const char *off = std::getenv("PS2X_IOP_BLOCKS");
++                const char *verify = std::getenv("PS2X_IOP_VERIFY");
++                blockMode = set.count == 0u || (off && off[0] == '0') ? 0 : verify && verify[0] == '1' ? 2 : 1;
++                blockModuleKnown.assign(set.count, 0);
++            }
++            if (blockMode == 0 || cpu.branchPending || (cpu.pc & 3u))
++                return nullptr;
++            for (uint32_t i = 0; i < set.count; ++i)
++            {
++                const IopBlockModule &module = set.modules[i];
++                if (cpu.pc < module.begin || cpu.pc >= module.end)
++                    continue;
++                int &known = blockModuleKnown[i];
++                if (known == 0)
++                {
++                    known = codeHash(module.begin, module.end) == module.hash ? 1 : -1;
++                    std::ostringstream out;
++                    out << "[IOP] " << module.name << " at 0x" << std::hex << module.begin
++                        << (known > 0 ? ": translated code in use" : ": not the code that was translated, interpreting it")
++                        << (known > 0 && blockMode == 2 ? ", comparing with the interpreter" : "");
++                    log(known > 0 ? LogLevel::Info : LogLevel::Warning, out.str());
++                }
++                if (known < 0)
++                    return nullptr;
++                const uint16_t index = module.index[(cpu.pc - module.begin) >> 2u];
++                if (index == 0u)
++                    return nullptr;
++                const IopBlock &block = module.blocks[index - 1u];
++                if (cpu.pendingLoad && ((block.firstReads >> cpu.pendingLoadReg) & 1u) != 0u)
++                    return nullptr;
++                if (totalInstructions + block.length > blockLimit)
++                    return nullptr;
++                if (!servicingDmaInterrupts && totalCycles + block.length > earliestDmaInterrupt)
++                    return nullptr;
++                if (!servicingGuestCallbacks && !pendingGuestCallbacks.empty() && totalCycles + block.length > pendingGuestCallbacks.begin()->first)
++                    return nullptr;
++                return &block;
++            }
++            return nullptr;
++        }
++
++        // A load still on its way when the block begins: its first instruction does not read that register, so the
++        // value may arrive now, unless that instruction writes the register itself.
++        static void enterBlock(CpuState &cpu, const IopBlock &block)
++        {
++            if (cpu.pendingLoad)
++            {
++                if (cpu.pendingLoadReg != block.firstWrite)
++                    cpu.gpr[cpu.pendingLoadReg] = cpu.pendingLoadValue;
++                cpu.pendingLoad = false;
++            }
++            cpu.exception = false;
++            cpu.yielded = false;
++        }
++
++        // False: the interpreter has to take the instruction at cpu.pc.
++        bool runTranslated(CpuState &cpu)
++        {
++            const IopBlock *block = translatedBlock(cpu);
++            if (!block)
++                return false;
++            if (blockMode == 2)
++                return verifyBlock(cpu, *block);
++            enterBlock(cpu, *block);
++            const uint32_t count = block->run(cpu, memory);
++            totalInstructions += count;
++            totalCycles += count;
++            return count != 0u;
++        }
++
++        bool verifyBlock(CpuState &cpu, const IopBlock &block)
++        {
++            CpuState translated = cpu;
++            enterBlock(translated, block);
++            IopShadowMemory shadow(memory);
++            const uint32_t count = block.check(translated, shadow);
++            if (count == 0u)
++                return false;
++            const uint32_t pc = cpu.pc;
++            for (uint32_t i = 0; i < count; ++i)
++            {
++                (void)cpuCore.executeInstruction(cpu);
++                schedulePendingDma();
++                ++totalInstructions;
++                ++totalCycles;
++            }
++            bool same = cpu.gpr == translated.gpr && cpu.hi == translated.hi && cpu.lo == translated.lo && cpu.pc == translated.pc &&
++                        cpu.pendingLoad == translated.pendingLoad && cpu.branchPending == translated.branchPending &&
++                        (!cpu.pendingLoad || (cpu.pendingLoadReg == translated.pendingLoadReg && cpu.pendingLoadValue == translated.pendingLoadValue)) &&
++                        (!cpu.branchPending || cpu.branchTarget == translated.branchTarget);
++            for (const auto &[address, value] : shadow.writes())
++                same = same && memory.read8(address) == shadow.read8(address);
++            ++blocksVerified;
++            if (!same && ++blocksWrong <= 20u)
++            {
++                std::ostringstream out;
++                out << "[IOP] translated block at 0x" << std::hex << pc << " differs from the interpreter (" << std::dec << count << " instructions)";
++                log(LogLevel::Error, out.str());
++            }
++            if (blocksVerified % 20000000u == 0u)
++            {
++                std::ostringstream out;
++                out << "[IOP] " << blocksVerified << " translated blocks compared with the interpreter, " << blocksWrong << " differ";
++                log(LogLevel::Info, out.str());
++            }
++            return true;
++        }
++
++        // libsd's sceSdProcBatch in Thrill Drive 3's sound driver: every 2 ms it reads and sets up to 150 voice registers
++        // in one batch, at about 50 interpreted instructions each, which was nearly all of the IOP's time. A batch of
++        // the four register commands (set/get param, set/get switch) runs natively here: the same register reads and
++        // writes in the same order, the same results and the same count of cycles. Any other command, or other code
++        // at this address, runs as before. PS2X_IOP_FASTBATCH=0 turns it off.
++        static constexpr uint32_t kSdProcBatch = 0x130ECu, kSdProcBatchEnd = 0x132D8u, kSdRegisters = 0x13690u, kSdRegistersEnd = 0x137BCu;
++        static constexpr uint32_t kSdParamTable = 0x14980u, kSdProcBatchHash = 0xD0D83127u, kSdProcBatchFirst = 0x27BDFFC0u;
++        static constexpr uint64_t kSdEntryCycles = 49u, kSdProcBatchCycles = 40u;
++        static constexpr uint32_t kSdRegistersHash = 0x29F7BC09u;
++        int sdProcBatchKnown = 0; // 0 not checked yet, 1 the expected code, -1 anything else
++
++        uint32_t codeHash(uint32_t from, uint32_t to) const
++        {
++            uint32_t hash = 0x811C9DC5u;
++            for (uint32_t a = from; a < to; a += 4u)
++                hash = (hash ^ memory.read32(a)) * 0x01000193u;
++            return hash;
++        }
++
++        // The voice register an entry (bit 0 core, bit 7 voice-or-core block, bits 1-5 voice, bits 8+ register) names.
++        uint32_t sdRegister(uint32_t entry, bool param) const
++        {
++            const uint32_t base = memory.read32(kSdParamTable + ((entry >> 6) & 0x3FCu));
++            if (!param)
++                return base + ((entry & 1u) << 10);
++            const uint32_t stride = (entry & 0x80u) ? 0x28u : 0x400u;
++            return base + (entry & 1u) * stride + ((entry & 0x3Eu) << 3);
++        }
++
++        bool fastSdProcBatch(CpuState &cpu)
++        {
++            if (cpu.branchPending || cpu.pendingLoad || memory.read32(kSdProcBatch) != kSdProcBatchFirst)
++                return false;
++            if (sdProcBatchKnown == 0)
++            {
++                const char *setting = std::getenv("PS2X_IOP_FASTBATCH");
++                sdProcBatchKnown = (!setting || setting[0] != '0') && codeHash(kSdProcBatch, kSdProcBatchEnd) == kSdProcBatchHash &&
++                                           codeHash(kSdRegisters, kSdRegistersEnd) == kSdRegistersHash
++                                       ? 1
++                                       : -1;
++            }
++            if (sdProcBatchKnown < 0)
++                return false;
++            const uint32_t batch = cpu.gpr[4], results = cpu.gpr[5], count = cpu.gpr[6];
++            if (count == 0u || count > 4096u || (batch & 3u) || (results & 3u))
++                return false;
++            for (uint32_t i = 0; i < count; ++i)
++            {
++                const uint16_t command = memory.read16(batch + 8u * i);
++                if (command != 1u && command != 2u && command != 0x11u && command != 0x12u)
++                    return false;
++                if (sdRegister(memory.read16(batch + 8u * i + 2u), command == 1u || command == 0x11u) & 1u)
++                    return false;
++            }
++            for (uint32_t i = 0; i < count; ++i)
++            {
++                const uint32_t at = batch + 8u * i;
++                const uint16_t command = memory.read16(at);
++                const uint32_t entry = memory.read16(at + 2u);
++                const uint32_t address = sdRegister(entry, command == 1u || command == 0x11u);
++                uint32_t result = 0u;
++                switch (command)
++                {
++                case 1u: // sceSdSetParam
++                    write16(address, memory.read16(at + 4u));
++                    break;
++                case 2u: // sceSdSetSwitch
++                {
++                    const uint32_t value = memory.read32(at + 4u);
++                    write16(address, static_cast<uint16_t>(value));
++                    write16(address + 2u, static_cast<uint16_t>((value >> 16) & 0xFFu));
++                    break;
++                }
++                case 0x11u: // sceSdGetParam
++                    result = memory.read16(address);
++                    break;
++                default: // sceSdGetSwitch
++                    result = memory.read16(address) | (static_cast<uint32_t>(memory.read16(address + 2u)) << 16);
++                    break;
++                }
++                if (results != 0u)
++                    memory.write32(results + 4u * i, result);
++            }
++            cpu.gpr[2] = count;
++            cpu.gpr[3] = 0u;
++            cpu.pc = cpu.gpr[31];
++            const uint64_t cycles = kSdProcBatchCycles + kSdEntryCycles * count;
++            totalInstructions += cycles;
++            totalCycles += cycles;
++            return true;
++        }
++
+         uint32_t runCpu(CpuState &cpu, uint32_t instructionBudget)
+         {
+             CpuState *previous = activeCpu;
+             activeCpu = &cpu;
+             const uint64_t start = totalInstructions;
++            const uint64_t previousLimit = blockLimit;
++            blockLimit = start + instructionBudget;
+             while (!cpu.stopped && !cpu.yielded && totalInstructions - start < instructionBudget)
+             {
+                 if (!step(cpu))
+                     break;
+                 if (!servicingDmaInterrupts && totalCycles >= earliestDmaInterrupt)
+                     servicePendingDmaInterrupts();
+-                if (!servicingGuestCallbacks && !pendingGuestCallbacks.empty())
++                // An alarm is nearly always pending: compare its time here instead of calling for every instruction.
++                if (!servicingGuestCallbacks && !pendingGuestCallbacks.empty() && pendingGuestCallbacks.begin()->first <= totalCycles)
+                     servicePendingGuestCallbacks();
+             }
+             activeCpu = previous;
++            blockLimit = previousLimit;
+             return static_cast<uint32_t>(totalInstructions - start);
+         }
+ 
+@@ -508,7 +745,8 @@ namespace ps2x::iop::detail
                  cpu.gpr[29] = kCallStackBase - 32u;
              }
              cpu.gpr[31] = kCallReturnSentinel;
@@ -290,7 +1345,7 @@ index 0baa4ca..598553a 100644
              return cpu.gpr[2];
          }
  
-@@ -567,17 +578,44 @@ namespace ps2x::iop::detail
+@@ -567,17 +805,44 @@ namespace ps2x::iop::detail
              servicingDmaInterrupts = false;
          }
  
@@ -337,7 +1392,7 @@ index 0baa4ca..598553a 100644
                  it = pendingGuestCallbacks.erase(it);
              }
              if (callbacks.empty())
-@@ -586,17 +624,23 @@ namespace ps2x::iop::detail
+@@ -586,17 +851,23 @@ namespace ps2x::iop::detail
              servicingGuestCallbacks = true;
              try
              {
@@ -369,7 +1424,15 @@ index 0baa4ca..598553a 100644
                      }
                  }
              }
-@@ -880,6 +924,7 @@ namespace ps2x::iop::detail
+@@ -751,6 +1022,7 @@ namespace ps2x::iop::detail
+             if (!loaded.relocationsComplete)
+                 log(LogLevel::Warning, "[IOP] one or more IRX relocations were unsupported");
+             imports.forgetDecodedStubs();
++            std::fill(blockModuleKnown.begin(), blockModuleKnown.end(), 0);
+ 
+             Module module;
+             module.id = nextModuleId++;
+@@ -880,6 +1152,7 @@ namespace ps2x::iop::detail
          std::vector<int16_t> spu2Output;
          uint64_t totalInstructions = 0;
          uint64_t eeCycleCarry = 0;
@@ -377,7 +1440,22 @@ index 0baa4ca..598553a 100644
          CpuState *activeCpu = nullptr;
          std::string lastError;
          bool servicingDmaInterrupts = false;
-@@ -933,8 +978,13 @@ namespace ps2x::iop::detail
+@@ -890,6 +1163,14 @@ namespace ps2x::iop::detail
+         GuestCallback checkKelfPathCallback;
+     };
+ 
++#ifndef PS2X_IOP_BLOCKS
++    const IopBlockSet &iopTranslatedBlocks()
++    {
++        static const IopBlockSet none{nullptr, 0u};
++        return none;
++    }
++#endif
++
+     IopEmulator::IopEmulator(IopHost &host)
+         : m_impl(std::make_unique<Impl>(host))
+     {
+@@ -933,8 +1214,13 @@ namespace ps2x::iop::detail
          const uint64_t total = m_impl->eeCycleCarry + eeCycles;
          const uint64_t iopCycles = total / 8u;
          m_impl->eeCycleCarry = total % 8u;
@@ -491,7 +1569,7 @@ index d1e68cb..6485115 100644
      }
  
 diff --git a/ps2xRuntime/CMakeLists.txt b/ps2xRuntime/CMakeLists.txt
-index 1d95b1f..6c14bc2 100644
+index 1d95b1f..e5317c4 100644
 --- a/ps2xRuntime/CMakeLists.txt
 +++ b/ps2xRuntime/CMakeLists.txt
 @@ -384,6 +384,9 @@ add_library(ps2_runtime STATIC
@@ -516,7 +1594,7 @@ index 1d95b1f..6c14bc2 100644
      src/lib/games_database.cpp
  )
  
-@@ -464,11 +469,26 @@ else()
+@@ -464,11 +469,39 @@ else()
      )
  endif()
  
@@ -540,6 +1618,19 @@ index 1d95b1f..6c14bc2 100644
 +    # Hand-written game modules stay separate: some include <windows.h>, others raylib.h, which clash in one unit.
 +    file(GLOB RUNNER_MODULE_FILES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/runner/td3_*.cpp")
 +    set_source_files_properties(${RUNNER_MODULE_FILES} PROPERTIES SKIP_UNITY_BUILD_INCLUSION TRUE)
++
++    # Recomp Achievements (RecompLauncher), a C99 library kept in the game project's third_party folder.
++    set(TD3_RL_ACH_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../../../third_party/recompachievements" CACHE PATH "rl-achievements SDK")
++    if(EXISTS "${TD3_RL_ACH_DIR}/src/rl_achievements.c")
++        enable_language(C)
++        file(GLOB TD3_RL_ACH_FILES "${TD3_RL_ACH_DIR}/third_party/rcheevos/src/runtime/*.c" "${TD3_RL_ACH_DIR}/third_party/rcheevos/src/util/*.c")
++        add_library(rl_achievements STATIC "${TD3_RL_ACH_DIR}/src/rl_achievements.c" "${TD3_RL_ACH_DIR}/src/rl_ra.c" "${TD3_RL_ACH_DIR}/src/rl_ra_http.c" "${TD3_RL_ACH_DIR}/third_party/cjson/cJSON.c" ${TD3_RL_ACH_FILES})
++        target_include_directories(rl_achievements PUBLIC "${TD3_RL_ACH_DIR}/include"
++            PRIVATE "${TD3_RL_ACH_DIR}/third_party/rcheevos/include" "${TD3_RL_ACH_DIR}/third_party/rcheevos/src" "${TD3_RL_ACH_DIR}/third_party/cjson")
++        target_compile_definitions(rl_achievements PRIVATE RC_DISABLE_LUA _CRT_SECURE_NO_WARNINGS)
++        target_link_libraries(ps2EntryRunner PRIVATE rl_achievements)
++        target_compile_definitions(ps2EntryRunner PRIVATE TD3_ACHIEVEMENTS)
++    endif()
  endif()
  
  if(PS2X_ENABLE_RUNNER_PCH)
@@ -790,10 +1881,10 @@ index f7274a9..7daac6d 100644
  };
 diff --git a/ps2xRuntime/include/runtime/gs/gs_hd.h b/ps2xRuntime/include/runtime/gs/gs_hd.h
 new file mode 100644
-index 0000000..8ad04c5
+index 0000000..6575020
 --- /dev/null
 +++ b/ps2xRuntime/include/runtime/gs/gs_hd.h
-@@ -0,0 +1,225 @@
+@@ -0,0 +1,226 @@
 +#pragma once
 +
 +// High resolution rendering of the GS command stream. The recorder runs where the CPU backend would
@@ -812,7 +1903,6 @@ index 0000000..8ad04c5
 +#include <memory>
 +#include <mutex>
 +#include <unordered_map>
-+#include <unordered_set>
 +#include <vector>
 +
 +struct GSHdSettings
@@ -956,7 +2046,7 @@ index 0000000..8ad04c5
 +    uint64_t Texture(const GSDrawState &state, uint64_t clutGeneration, const PaletteFn &palette);
 +    void EmitVertices(const GSPrimitiveBatch &batch, Target &target);
 +    void CloseHud();
-+    void WidenBonnet();
++    void WidenOwnCar();
 +
 +    std::shared_ptr<GSHdQueue> m_queue;
 +    std::vector<GSHdHudArea> m_hudAreas;
@@ -985,7 +2075,9 @@ index 0000000..8ad04c5
 +    // The 2D overlay being recorded: its elements are placed once all of them are known.
 +    uint32_t m_hudFirstOp = kNoHud;
 +    uint32_t m_hudFirstVertex = 0;
-+    std::unordered_set<uint64_t> m_bonnet; // triangles of the player's bonnet
++    GSHdTargetKey m_ownCarTarget{};
++    bool m_ownCarOpen = false; // the last list ended in the middle of the player's car
++    bool m_insideCar = false;  // the camera sits in the player's car
 +    bool m_hudGrew = false;
 +    std::vector<HudRect> m_hudRects;
 +};
@@ -2189,10 +3281,10 @@ index 010bda4..1ddf691 100644
      {
 diff --git a/ps2xRuntime/src/lib/gs/gs_hd_recorder.cpp b/ps2xRuntime/src/lib/gs/gs_hd_recorder.cpp
 new file mode 100644
-index 0000000..608ac3a
+index 0000000..a04873d
 --- /dev/null
 +++ b/ps2xRuntime/src/lib/gs/gs_hd_recorder.cpp
-@@ -0,0 +1,706 @@
+@@ -0,0 +1,689 @@
 +#include "runtime/gs/gs_hd.h"
 +#include "runtime/gs/gs_texel.h"
 +#include "runtime/gs/gs_texture_page_cache.h"
@@ -2211,16 +3303,18 @@ index 0000000..608ac3a
 +    constexpr uint32_t kTargetHeight = 512u;
 +    // The trail effect draws the picture a second time, one pixel up and to the left.
 +    constexpr float kEdge = 1.5f;
-+    // The player's own bonnet: nearer than anything else in the scene and below the horizon.
-+    constexpr float kBonnetQ = 0.08f;
-+    constexpr float kBonnetTop = 290.0f;
-+    constexpr float kBonnetWidth = 600.0f;
-+    constexpr uint32_t kBonnetVertices = 120u;
-+    constexpr size_t kMaxBonnetTriangles = 16384u;
++    // The player's car seen from inside: some of it is nearer to the camera than the first, none farther than the second.
++    constexpr float kInsideQ = 0.2f;
++    constexpr float kOutsideQ = 0.02f;
++    constexpr uint64_t kOpaqueTest = 0x7081Fu; // the pixel test of the cars' opaque parts
 +    // Vblanks an unused texture stays on the GPU.
 +    constexpr uint64_t kTextureLifetime = 1800u;
 +    // Lists waiting for the window's thread before the oldest loses its primitives (a window being dragged).
 +    constexpr size_t kMaxQueuedFrames = 8u;
++    // The game's depth is this times 1/w, cut to a whole number. That leaves only a few steps for distant buildings, whose
++    // surfaces then show through each other and flicker; the uncut value comes with the texture coordinates.
++    constexpr double kDepthPerQ = 167772.16;
++    constexpr double kDepthTolerance = 2.0;
 +
 +    inline uint64_t mix(uint64_t hash, uint64_t value)
 +    {
@@ -2554,6 +3648,9 @@ index 0000000..608ac3a
 +            if (v.q != 0.0f)
 +                out.q = std::fabs(v.q);
 +            flat = flat && v.q == 1.0f;
++            const double depth = kDepthPerQ * v.q;
++            if (std::fabs(depth - v.z) <= kDepthTolerance)
++                out.z = static_cast<float>(depth);
 +        }
 +        const GSVertex &color = state.prim.iip ? v : batch.vertices[count - 1u];
 +        out.rgba[0] = color.r;
@@ -2723,66 +3820,44 @@ index 0000000..608ac3a
 +    m_hudGrew = true;
 +}
 +
-+// The cockpit's frame is a 2D picture as wide as the screen, so the bonnet in front of it has to be as wide too.
-+void GSHdRecorder::WidenBonnet()
++// The cockpit's frame is a 2D picture as wide as the screen, so the player's car around it, bonnet and pillars, has to be
++// as wide too. It is the last car drawn, in one go, and the only one whose opaque parts are drawn without blending.
++void GSHdRecorder::WidenOwnCar()
 +{
 +    std::vector<GSHdVertex> &vertices = m_frame->vertices;
-+    const auto hash = [&](uint32_t first)
++    const std::vector<GSHdOp> &ops = m_frame->ops;
++    const auto draws = [](const GSHdOp &op) { return op.kind == GSHdOp::Kind::Draw && op.vertexCount != 0u; };
++    for (size_t begin = 0; begin < ops.size(); ++begin)
 +    {
-+        uint64_t h = 0u;
-+        for (uint32_t i = 0; i < 3u; ++i)
-+        {
-+            const float position[2] = {vertices[first + i].x, vertices[first + i].y};
-+            h = hashBytes(position, sizeof(position), h);
-+        }
-+        return h;
-+    };
-+    uint32_t begin = 0, end = 0; // the vertices of a run of near draws
-+    float left = 0.0f, right = 0.0f;
-+    const auto finish = [&]
-+    {
-+        // A list can end in the middle of the bonnet; its triangles never move and are known from earlier lists.
-+        const bool whole = end - begin >= kBonnetVertices && right - left >= kBonnetWidth;
-+        if (whole && m_bonnet.size() > kMaxBonnetTriangles)
-+            m_bonnet.clear();
-+        for (uint32_t first = begin; first + 3u <= end; first += 3u)
-+        {
-+            const uint64_t triangle = hash(first);
-+            if (whole)
-+                m_bonnet.insert(triangle);
-+            else if (!m_bonnet.contains(triangle))
-+                continue;
-+            for (uint32_t i = 0; i < 3u; ++i)
-+                vertices[first + i].anchor = GSHdVertex::Stretch;
-+        }
-+        begin = end = 0u;
-+    };
-+    for (const GSHdOp &op : m_frame->ops)
-+    {
-+        if (op.kind != GSHdOp::Kind::Draw || op.vertexCount == 0u)
++        if (!draws(ops[begin]))
 +            continue;
-+        const auto first = vertices.begin() + op.firstVertex;
-+        const bool near = !op.state.prim.ctxt && op.state.prim.tme && !op.state.prim.fst && !op.samplesTarget && op.vertexCount % 3u == 0u &&
-+                          std::all_of(first, first + op.vertexCount, [](const GSHdVertex &v)
-+                                      { return v.q >= kBonnetQ && v.q < 1.0f && v.y >= kBonnetTop; });
-+        if (!near)
-+        {
-+            finish();
++        const GSHdTargetKey target = ops[begin].target;
++        const auto belongs = [&](const GSHdOp &op)
++        { return op.target == target && op.state.prim.tme && !op.state.prim.fst && !op.state.prim.ctxt && !op.samplesTarget; };
++        const bool starts = belongs(ops[begin]) && !ops[begin].state.prim.abe && ops[begin].state.context.test == kOpaqueTest;
++        // A list can end in the middle of the car, which then goes on at the start of the next one.
++        const bool goesOn = m_ownCarOpen && target == m_ownCarTarget;
++        m_ownCarOpen = false;
++        if (!starts && !goesOn)
 +            continue;
-+        }
-+        if (begin == end)
-+        {
-+            begin = op.firstVertex;
-+            left = right = first->x;
-+        }
-+        end = op.firstVertex + op.vertexCount;
-+        for (uint32_t i = 0; i < op.vertexCount; ++i)
-+        {
-+            left = std::min(left, first[i].x);
-+            right = std::max(right, first[i].x);
-+        }
++        float nearest = 0.0f, farthest = 1.0f;
++        size_t end = begin;
++        for (; end < ops.size() && (!draws(ops[end]) || belongs(ops[end])); ++end)
++            for (uint32_t v = 0; draws(ops[end]) && v < ops[end].vertexCount; ++v)
++            {
++                const float q = vertices[ops[end].firstVertex + v].q;
++                nearest = std::max(nearest, q);
++                farthest = std::min(farthest, q);
++            }
++        m_ownCarOpen = end == ops.size();
++        m_ownCarTarget = target;
++        if (starts && !m_ownCarOpen)
++            m_insideCar = nearest >= kInsideQ && farthest >= kOutsideQ;
++        for (size_t i = begin; m_insideCar && farthest >= kOutsideQ && i < end; ++i)
++            for (uint32_t v = 0; draws(ops[i]) && v < ops[i].vertexCount; ++v)
++                vertices[ops[i].firstVertex + v].anchor = GSHdVertex::Stretch;
++        begin = end;
 +    }
-+    finish();
 +}
 +
 +void GSHdRecorder::CloseHud()
@@ -2855,7 +3930,7 @@ index 0000000..608ac3a
 +        m_hudFirstVertex = 0u;
 +    }
 +
-+    WidenBonnet();
++    WidenOwnCar();
 +
 +    // Videos and notices are pictures without any 3D scene; they keep their shape.
 +    for (const GSHdOp &op : m_frame->ops)
@@ -2901,10 +3976,10 @@ index 0000000..608ac3a
 +}
 diff --git a/ps2xRuntime/src/lib/gs/gs_hd_renderer.cpp b/ps2xRuntime/src/lib/gs/gs_hd_renderer.cpp
 new file mode 100644
-index 0000000..f08b8c4
+index 0000000..886f29d
 --- /dev/null
 +++ b/ps2xRuntime/src/lib/gs/gs_hd_renderer.cpp
-@@ -0,0 +1,783 @@
+@@ -0,0 +1,789 @@
 +#include "runtime/gs/gs_hd.h"
 +
 +#if !defined(PLATFORM_VITA)
@@ -2934,6 +4009,7 @@ index 0000000..f08b8c4
 +layout(location=2) in vec4 aColor;
 +layout(location=3) in vec2 aFogAnchor;
 +uniform vec4 uView; // margin, logical width, logical height, HUD shift
++uniform float uMaxZ;
 +out vec3 vStq;
 +out vec4 vColor;
 +out float vFog;
@@ -2952,8 +4028,14 @@ index 0000000..f08b8c4
 +    vColor = aColor * 255.0;
 +    vFog = aFogAnchor.x / 255.0;
 +    vZ = aPos.z;
-+    // The GS interpolates everything linearly on the screen, hence w = 1.
-+    gl_Position = vec4((x + uView.x) / uView.y * 2.0 - 1.0, aPos.y / uView.z * 2.0 - 1.0, 0.0, 1.0);
++    // The GS interpolates everything linearly on the screen, hence w = 1. Depth goes to a 24-bit buffer in sixteenths of
++    // the GS's units, of which the game uses less than 2^18: fine enough to keep distant surfaces apart, coarse enough for
++    // the ties that surfaces in one plane rely on. Rounding to the nearest unit of (z + 0.01 - 0.5) stores floor(z + 0.01).
++    // (Depth written by the fragment shader would cost the GPU its early depth test and depth compression, almost half the
++    // time of a frame at high resolutions.) Depth clamping, not clipping, keeps what lies beyond the largest depth; a
++    // 16-bit buffer's largest value is kept here.
++    float z = (uMaxZ < 16777215.0 ? min(aPos.z, uMaxZ) : aPos.z) * 16.0;
++    gl_Position = vec4((x + uView.x) / uView.y * 2.0 - 1.0, aPos.y / uView.z * 2.0 - 1.0, (z - 0.49) / 16777215.0 * 2.0 - 1.0, 1.0);
 +}
 +)";
 +
@@ -2973,7 +4055,6 @@ index 0000000..f08b8c4
 +uniform vec3 uFogColor;
 +uniform ivec3 uAlphaTest; // function, reference, 0 = draw what passes / 1 = draw what fails
 +uniform vec3 uBlend;      // the new colour is multiplied by x + y * C; z is C, or negative for source alpha
-+uniform float uMaxZ;
 +layout(location=0, index=0) out vec4 oColor;
 +layout(location=0, index=1) out vec4 oFactor;
 +bool passes(float a)
@@ -3022,8 +4103,6 @@ index 0000000..f08b8c4
 +    float C = uBlend.z < 0.0 ? c.a / 128.0 : uBlend.z;
 +    oColor = vec4(c.rgb / 255.0 * (uBlend.x + uBlend.y * C), c.a / 255.0);
 +    oFactor = vec4(C);
-+    // Depth is compared as whole numbers, as the console stores it: surfaces in one plane rely on ties.
-+    gl_FragDepth = min(floor(vZ + 0.01), uMaxZ) / (uMaxZ + 1.0);
 +}
 +)";
 +
@@ -3097,7 +4176,7 @@ index 0000000..f08b8c4
 +        return program;
 +    }
 +
-+    // The largest depth a buffer stores; 32-bit depth keeps what a float holds exactly.
++    // The largest depth a buffer stores.
 +    uint32_t maxDepth(uint32_t psm)
 +    {
 +        return (psm & 0x7u) == 0x2u ? 0xFFFFu : 0xFFFFFFu;
@@ -3218,7 +4297,7 @@ index 0000000..f08b8c4
 +        GLuint &depth = depths[(static_cast<uint64_t>(target.key.fbw) << 32) | zbp];
 +        const bool created = depth == 0u;
 +        if (created)
-+            depth = MakeTexture(target.width, target.height, GL_DEPTH_COMPONENT32F, GL_DEPTH_COMPONENT, GL_FLOAT);
++            depth = MakeTexture(target.width, target.height, GL_DEPTH_COMPONENT24, GL_DEPTH_COMPONENT, GL_UNSIGNED_INT);
 +        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, depth, 0);
 +        if (created)
 +        {
@@ -3428,6 +4507,7 @@ index 0000000..f08b8c4
 +    SetBlend(state);
 +
 +    glEnable(GL_DEPTH_TEST);
++    glEnable(GL_DEPTH_CLAMP);
 +    glDepthFunc(zFunction == 1u ? GL_ALWAYS : zFunction == 2u ? GL_GEQUAL : GL_GREATER);
 +
 +    const auto writes = [&](uint32_t shift) -> GLboolean { return ((ctx.frame.fbmsk >> shift) & 0xFFu) != 0xFFu ? GL_TRUE : GL_FALSE; };
@@ -3612,6 +4692,7 @@ index 0000000..f08b8c4
 +    glUseProgram(0);
 +    Impl::WholeTarget();
 +    glDisable(GL_DEPTH_TEST);
++    glDisable(GL_DEPTH_CLAMP);
 +    glEnable(GL_BLEND);
 +    glBlendEquation(GL_FUNC_ADD);
 +    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
@@ -4141,7 +5222,7 @@ index 95f0c19..76557c6 100644
      {
          uint32_t stat = m_ioRegisters.count(address) ? m_ioRegisters[address] : 0u;
 diff --git a/ps2xRuntime/src/lib/ps2_runtime.cpp b/ps2xRuntime/src/lib/ps2_runtime.cpp
-index e60e0ba..aa14d56 100644
+index e60e0ba..a8a4a5d 100644
 --- a/ps2xRuntime/src/lib/ps2_runtime.cpp
 +++ b/ps2xRuntime/src/lib/ps2_runtime.cpp
 @@ -6,6 +6,7 @@
@@ -4152,7 +5233,7 @@ index e60e0ba..aa14d56 100644
  #include "runtime/ee_scheduler.h"
  #include "ThreadNaming.h"
  #include "Kernel/Stubs/Audio.h"
-@@ -377,6 +378,101 @@ namespace
+@@ -377,6 +378,104 @@ namespace
      }
  }
  
@@ -4224,9 +5305,12 @@ index e60e0ba..aa14d56 100644
 +    const PS2HostVideo previous = s_video;
 +    static bool s_wasOpen = false;
 +    const bool open = ps2HostUi()->Draw(runtime, s_video);
-+    if (open != s_wasOpen || s_video.hideMouse != previous.hideMouse)
++    // Every frame, not only on a change: rlImGui shows the pointer again whenever ImGui's cursor shape changes,
++    // the first time with the first frame drawn.
++    const bool hide = s_video.hideMouse && !open;
++    if (hide != IsCursorHidden())
 +    {
-+        if (s_video.hideMouse && !open)
++        if (hide)
 +            HideCursor();
 +        else
 +            ShowCursor();
@@ -4254,7 +5338,7 @@ index e60e0ba..aa14d56 100644
  static void UploadFrame(Texture2D &tex, PS2Runtime *rt, uint32_t &outWidth, uint32_t &outHeight)
  {
      static uint64_t s_lastPresentationTick = std::numeric_limits<uint64_t>::max();
-@@ -391,54 +487,7 @@ static void UploadFrame(Texture2D &tex, PS2Runtime *rt, uint32_t &outWidth, uint
+@@ -391,54 +490,7 @@ static void UploadFrame(Texture2D &tex, PS2Runtime *rt, uint32_t &outWidth, uint
      static std::vector<uint8_t> s_uploadBuffer(DEFAULT_FB_SIZE, 0u);
  
      const uint64_t currentTick = rt->eeScheduler().currentVSyncTick();
@@ -4310,7 +5394,7 @@ index e60e0ba..aa14d56 100644
      const bool needsLatch = !s_hasLatchedInitialFrame || currentTick != s_lastPresentationTick;
      if (needsLatch)
      {
-@@ -691,6 +740,8 @@ void PS2Runtime::notifyIopSifTransfer(uint8_t *rdram, const ps2x::iop::SifTransf
+@@ -691,6 +743,8 @@ void PS2Runtime::notifyIopSifTransfer(uint8_t *rdram, const ps2x::iop::SifTransf
  
  void PS2Runtime::advanceIopEeCycles(uint64_t eeCycles) noexcept
  {
@@ -4319,7 +5403,7 @@ index e60e0ba..aa14d56 100644
      m_iopSubsystem->runEeCycles(eeCycles);
  }
  
-@@ -754,6 +805,14 @@ bool PS2Runtime::syncCoreSubsystems()
+@@ -754,6 +808,14 @@ bool PS2Runtime::syncCoreSubsystems()
      m_memory.setGifArbiter(&m_gifArbiter);
      m_memory.setVu1MscalCallback([this](uint32_t startPC, uint32_t top, uint32_t itop)
                                   {
@@ -4334,7 +5418,7 @@ index e60e0ba..aa14d56 100644
                                       R5900Context *cpuContext = m_eeScheduler ? m_eeScheduler->currentContext() : nullptr;
                                       if (!cpuContext)
                                       {
-@@ -772,6 +831,14 @@ bool PS2Runtime::syncCoreSubsystems()
+@@ -772,6 +834,14 @@ bool PS2Runtime::syncCoreSubsystems()
                                           (m_vu1.state().stoppedByT ? 0x0400u : 0u); });
      m_memory.setVu1MscntCallback([this](uint32_t top, uint32_t itop)
                                   {
@@ -4349,7 +5433,7 @@ index e60e0ba..aa14d56 100644
                                       R5900Context *cpuContext = m_eeScheduler ? m_eeScheduler->currentContext() : nullptr;
                                       if (!cpuContext)
                                       {
-@@ -815,12 +882,24 @@ bool PS2Runtime::initialize(const char *title)
+@@ -815,12 +885,24 @@ bool PS2Runtime::initialize(const char *title)
  #if defined(PLATFORM_VITA)
          InitWindow(HOST_WINDOW_WIDTH, HOST_WINDOW_HEIGHT, title); // raylib vita does not support audio
  #else
@@ -4377,7 +5461,7 @@ index e60e0ba..aa14d56 100644
          if (m_debugUiInitCallback)
          {
              m_debugUiInitCallback(*this, m_debugUiUserData);
-@@ -2470,6 +2549,22 @@ void PS2Runtime::run()
+@@ -2470,6 +2552,22 @@ void PS2Runtime::run()
  
      std::atomic<bool> gameThreadFinished{false};
  
@@ -4400,7 +5484,7 @@ index e60e0ba..aa14d56 100644
      // Rasterize on a GS thread so the EE keeps running while primitives are drawn; PS2X_GS_ASYNC=0 keeps
      // drawing on the game thread.
      {
-@@ -2477,12 +2572,24 @@ void PS2Runtime::run()
+@@ -2477,12 +2575,24 @@ void PS2Runtime::run()
          if (!asyncSetting || asyncSetting[0] != '0')
          {
              auto backend = std::make_unique<GSCpuBackend>();
@@ -4425,7 +5509,7 @@ index e60e0ba..aa14d56 100644
      std::thread gameThread([&]()
                             {
          ThreadNaming::SetCurrentThreadName("GameThread");
-@@ -2539,6 +2646,33 @@ void PS2Runtime::run()
+@@ -2539,6 +2649,33 @@ void PS2Runtime::run()
  
              }
          });
@@ -4459,7 +5543,7 @@ index e60e0ba..aa14d56 100644
          uint32_t presentWidth = FB_WIDTH;
          uint32_t presentHeight = DEFAULT_DISPLAY_HEIGHT;
          UploadFrame(frameTex, this, presentWidth, presentHeight);
-@@ -2563,6 +2697,10 @@ void PS2Runtime::run()
+@@ -2563,6 +2700,10 @@ void PS2Runtime::run()
          {
              m_debugUiDrawCallback(*this, m_debugUiUserData);
          }
@@ -4470,7 +5554,7 @@ index e60e0ba..aa14d56 100644
          EndDrawing();
  
          if (WindowShouldClose())
-@@ -2573,11 +2711,14 @@ void PS2Runtime::run()
+@@ -2573,11 +2714,14 @@ void PS2Runtime::run()
          }
      }
  
@@ -4485,7 +5569,7 @@ index e60e0ba..aa14d56 100644
  
      if (m_debugUiInitialized && m_debugUiShutdownCallback)
      {
-@@ -2585,6 +2726,8 @@ void PS2Runtime::run()
+@@ -2585,6 +2729,8 @@ void PS2Runtime::run()
          m_debugUiInitialized = false;
      }
      UnloadTexture(frameTex);
@@ -5907,6 +6991,38 @@ index 6974254..cf6f580 100644
  namespace
  {
      int32_t vuFloatToInt(float value, float scale)
+diff --git a/ps2xRuntime/src/main.cpp b/ps2xRuntime/src/main.cpp
+index 563bcbd..4e3ac71 100644
+--- a/ps2xRuntime/src/main.cpp
++++ b/ps2xRuntime/src/main.cpp
+@@ -164,8 +164,27 @@ namespace
+     }
+ }
+ 
++#if defined(_WIN32)
++#include <process.h>
++#endif
++
+ int main(int argc, char *argv[])
+ {
++#if defined(_WIN32)
++    // Thrill Drive 3: started without an ELF (double click), the launcher next to it checks the files and starts the game
++    if (argc < 2)
++    {
++        char *own = nullptr;
++        std::error_code ec;
++        if (_get_pgmptr(&own) == 0 && own && *own)
++        {
++            const std::filesystem::path launcher = std::filesystem::path(own).parent_path() / L"Thrill Drive 3 Launcher.exe";
++            const std::wstring quoted = L"\"" + launcher.wstring() + L"\"";
++            if (std::filesystem::exists(launcher, ec) && _wspawnl(_P_NOWAIT, launcher.c_str(), quoted.c_str(), L"-play", nullptr) != -1)
++                return 0;
++        }
++    }
++#endif
+ #if defined(__ANDROID__)
+     redirectStdioToLogcat();
+ #endif
 diff --git a/ps2xTest/src/code_generator_tests.cpp b/ps2xTest/src/code_generator_tests.cpp
 index b2daaee..ff3d53c 100644
 --- a/ps2xTest/src/code_generator_tests.cpp

@@ -1,5 +1,8 @@
 // Aufbau, Farben und Bedienelemente wie im MidV Recomp Launcher.
 #include "td3_menu.h"
+#include "td3_link.h"
+#include "td3_outputs.h"
+#include "td3_room.h"
 
 #include "imgui.h"
 
@@ -61,8 +64,32 @@ namespace td3
             ImGui::SetNextItemWidth(ImGui::GetFontSize() * 12.0f);
             combo(m, "Language", m.settings.language, languages);
             help("The texts, pictures and voices in the game. Both versions are Konami's own and part of the original disk image.");
+            ImGui::SeparatorText("Game options (the test menu's)");
+            static const char *const difficulties[] = {"1: Easiest", "2: Very easy", "3: Easy", "4: Medium", "5: Medium hard", "6: Hard", "7: Very hard", "8: Hardest"};
+            static const char *const belts[] = {"Off", "Weak", "Hard"};
+            static const char *const units[] = {"km/h", "mph"};
+            ImGui::SetNextItemWidth(ImGui::GetFontSize() * 12.0f);
+            combo(m, "Difficulty", m.settings.difficulty, difficulties);
+            edited(m, ImGui::Checkbox("Free play", &m.settings.freePlay));
+            help("No coins: Start begins a game.");
+            ImGui::SetNextItemWidth(ImGui::GetFontSize() * 12.0f);
+            combo(m, "Seat belt power", m.settings.beltPower, belts);
+            help("How hard the cabinet's belt tightens. Off: the game does not ask to fasten it.");
+            ImGui::SetNextItemWidth(ImGui::GetFontSize() * 12.0f);
+            combo(m, "Speedometer", m.settings.speedUnit, units);
+            ImGui::TextDisabled("The same values as in the test menu: a change in either place shows in the other.");
+            ImGui::TextDisabled("Changed here, they apply from the next start of the game.");
             ImGui::SeparatorText("In the game");
-            ImGui::TextUnformatted("Esc opens these pages over the picture and pauses the game.");
+            const auto keys = [&](const char *id) {
+                std::string text;
+                for (const std::string &one : split_bindings(m.settings.controls.key[id]))
+                    text += (text.empty() ? "" : " / ") + key_display_name(one);
+                return text;
+            };
+            if (const std::string menu = keys("menu"); !menu.empty())
+                ImGui::Text("%s opens these pages over the picture and pauses the game.", menu.c_str());
+            if (const std::string quit = keys("quit"); !quit.empty())
+                ImGui::Text("%s quits the game (Controls, Quit game: None turns this off).", quit.c_str());
             ImGui::TextUnformatted("F11 or Alt+Enter switches between fullscreen and window.");
         }
 
@@ -200,6 +227,136 @@ namespace td3
             edited(m, ImGui::Checkbox("Sound enabled", &s.sound));
             ImGui::SetNextItemWidth(300 * scale);
             edited(m, ImGui::SliderInt("Volume", &s.volume, 0, 100, "%d%%", ImGuiSliderFlags_AlwaysClamp));
+            ImGui::SeparatorText("The game's sound options (test menu)");
+            static const char *const attract[] = {"All the time", "Once every 4 cycles", "Completely off"};
+            ImGui::SetNextItemWidth(300 * scale);
+            combo(m, "Sound in attract mode", s.attractSound, attract);
+            edited(m, ImGui::Checkbox("Music while driving", &s.bgmInGame));
+            edited(m, ImGui::Checkbox("Scream in attract mode", &s.scream));
+            edited(m, ImGui::Checkbox("Police car siren", &s.siren));
+            ImGui::SetNextItemWidth(300 * scale);
+            edited(m, ImGui::SliderInt("Music volume", &s.bgmVolume, 0, 30, "%d", ImGuiSliderFlags_AlwaysClamp));
+            ImGui::SetNextItemWidth(300 * scale);
+            edited(m, ImGui::SliderInt("Effects volume", &s.effectsVolume, 0, 30, "%d", ImGuiSliderFlags_AlwaysClamp));
+            ImGui::TextDisabled("The same values as in the test menu's SOUND OPTIONS; changed here, they apply from the next start.");
+        }
+
+        void pageOutputs(Menu &m, float scale)
+        {
+            Settings &s = m.settings;
+            ImGui::TextWrapped("The cabinet's lamps and the wheel motor for lamp tools, sent the way MAME sends them.");
+            static const char *const modes[] = {"Off", "Windows (MAMEOutput window - MameHooker)", "Network (TCP - Hook Of The Reaper)"};
+            combo(m, "Output", s.outputMode, modes);
+            ImGui::BeginDisabled(s.outputMode != 2);
+            ImGui::SetNextItemWidth(160 * scale);
+            edited(m, ImGui::InputInt("TCP port", &s.outputPort, 0, 0));
+            s.outputPort = std::clamp(s.outputPort, 1, 65535);
+            ImGui::EndDisabled();
+            char game[64];
+            std::snprintf(game, sizeof(game), "%s", s.outputGame.c_str());
+            ImGui::SetNextItemWidth(260 * scale);
+            if (edited(m, ImGui::InputText("Game name", game, sizeof(game))) && *game)
+                s.outputGame = game;
+            help("What the tools see as the running game. MAME's name for this game is thrild3j.");
+            ImGui::SeparatorText("Outputs (named like the test menu's LAMP CHECK)");
+            for (int i = 0; i < static_cast<int>(Output::Count); ++i)
+                ImGui::BulletText("%s", outputName(static_cast<Output>(i)));
+            ImGui::TextDisabled("Lamps are 0/1. WHEEL MOTOR is the signed force the game sends (-127..127, positive to the right).");
+            if (m.inGame)
+                ImGui::TextDisabled("A change here applies from the next start of the game.");
+        }
+
+        void pageNetwork(Menu &m, float scale)
+        {
+            Settings &s = m.settings;
+            ImGui::TextWrapped("Linked play: up to four cabinets race each other, as in the arcade. One game is the host, the others join it.");
+            ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1, 0.7f, 0.2f, 1));
+            ImGui::TextWrapped("OPEN FOR TESTING: tested with several games on one PC, also with simulated internet lines. Everyone needs the same "
+                               "version of Thrill Drive 3 Recomp.");
+            ImGui::PopStyleColor();
+            if (ImGui::Button("Copy the network log", ImVec2(220 * scale, 0)))
+                ImGui::SetClipboardText(room::log_tail().c_str());
+            help("network.log beside the programs: every step of a room and of the link, what the router answered, and every ten seconds the "
+                 "link's counters. It can contain IP addresses: remove them before posting it anywhere public.");
+            ImGui::SameLine();
+            if (ImGui::Button("Write feedback on GitHub", ImVec2(240 * scale, 0)))
+                room::open_in_browser(
+                    "https://github.com/Endprodukt/thrill-drive-3-recomp/issues/new?title=Linked%20play%3A%20&body=%2A%2AOnline%20or%20local%20network%3A%2A%2A%20%0A"
+                    "%2A%2ANumber%20of%20players%3A%2A%2A%20%0A%2A%2AWhat%20worked%3A%2A%2A%20%0A%2A%2AWhat%20did%20not%3A%2A%2A%20%0A");
+            help("Opens your browser with a prepared report. Nothing is sent by itself.");
+            if (m.inGame)
+            {
+                ImGui::SeparatorText("Now");
+                const LinkStatus link = linkStatus();
+                if (!link.mode)
+                    ImGui::TextDisabled("No link in this game (off, or the port could not be opened: see the network log).");
+                else
+                {
+                    ImGui::Text("This game: %s, cabinet %d", link.mode == 1 ? "host" : "joined", linkOwnId());
+                    if (!link.problem.empty())
+                        ImGui::TextColored(kWarning, "%s", link.problem.c_str());
+                    if (link.mode == 2)
+                        ImGui::TextColored(link.hostReached ? kGood : kWarning, "Host %s: %s", link.address.c_str(), link.hostReached ? "connected" : "not reached");
+                    static const char *const phases[] = {"", "starting", "attract mode", "choosing course and car", "loading the race", "racing"};
+                    for (int i = 1; i <= 4; ++i)
+                        if (i != linkOwnId() && (link.mode == 1 || link.hostReached))
+                        {
+                            const LinkCabinet &c = link.cabinet[i];
+                            if (!c.here)
+                                ImGui::TextDisabled("Cabinet %d: not connected", i);
+                            else
+                                ImGui::TextColored(c.pingMs > 200 || c.lossPercent >= 10 ? kWarning : kGood, "Cabinet %d%s%s: ping %s, %d %% lost%s%s", i, c.name.empty() ? "" : " ", c.name.c_str(),
+                                                   c.pingMs < 0 ? "not measured" : (std::to_string(c.pingMs) + " ms").c_str(), c.lossPercent, *phases[static_cast<int>(c.phase)] ? ", " : "",
+                                                   phases[static_cast<int>(c.phase)]);
+                        }
+                    if (link.holdMs)
+                        ImGui::TextDisabled("Uneven line: packets are held %d ms to even them out.", link.holdMs);
+                }
+            }
+            else if (m.roomPage)
+            {
+                ImGui::SeparatorText("Online: players elsewhere");
+                m.roomPage();
+            }
+            ImGui::SeparatorText("In the game");
+            edited(m, ImGui::Checkbox("Connection notices in online play", &s.linkNotices));
+            help("A box over the game's picture says what the connection does: connecting, a player has joined or left, what the others are "
+                 "doing while you wait (choosing, loading), the host is not reached, a weak connection (ping above 200 ms or a tenth of the "
+                 "packets lost), a connection that brings nothing.");
+            edited(m, ImGui::Checkbox("Connection notices in the local network", &s.linkNoticesLan));
+            help("The same notices for cabinets linked over the local network.");
+            edited(m, ImGui::Checkbox("Show the ping all the time", &s.linkShowPing));
+            help("The ping to the other players (there and back, the slowest of them) at the left edge of the game's picture during the whole linked game.");
+            edited(m, ImGui::Checkbox("Even out a weak connection", &s.linkSmooth));
+            help("Over the internet the other cars' positions arrive unevenly. With this on they are passed to the game at an even pace, held "
+                 "back by as much as the line wavers (nothing on a steady line). Off: every packet at once. Applies from the next start of the game.");
+            ImGui::SeparatorText("Local network: cabinets that stand together");
+            ImGui::TextDisabled("A lasting setting: from then on the games link whenever they start, also without the launcher.");
+            static const char *const modes[] = {"Off", "Host: the others join this PC", "Join a host"};
+            combo(m, "This cabinet", s.linkMode, modes);
+            ImGui::BeginDisabled(s.linkMode != 2);
+            char address[128];
+            std::snprintf(address, sizeof(address), "%s", s.linkAddress.c_str());
+            ImGui::SetNextItemWidth(300 * scale);
+            if (edited(m, ImGui::InputText("Host address", address, sizeof(address))))
+                s.linkAddress = address;
+            help("auto: the game looks for the host in the local network when it starts. Or the host PC's name or IP address.");
+            ImGui::EndDisabled();
+            ImGui::BeginDisabled(s.linkMode == 0);
+            ImGui::SetNextItemWidth(160 * scale);
+            edited(m, ImGui::InputInt("Port", &s.linkPort, 0, 0));
+            s.linkPort = std::clamp(s.linkPort, 1, 65535);
+            help("UDP, the same on all cabinets.");
+            ImGui::EndDisabled();
+            static const char *const ids[] = {"1", "2", "3", "4"};
+            int id = s.networkId - 1;
+            if (combo(m, "NETWORK ID of this cabinet", id, ids))
+                s.networkId = id + 1;
+            help("The test menu's NETWORK OPTIONS, NETWORK ID: a change in either place shows in the other. Each cabinet of a link needs a "
+                 "different one (a room gives them by itself).");
+            if (m.inGame)
+                ImGui::TextDisabled("A change here applies from the next start of the game.");
+            ImGui::TextDisabled("The race starts when a player presses start; the others can join during the GAME JOINING PERIOD.");
         }
 
         void pageAbout()
@@ -226,6 +383,10 @@ namespace td3
     bool Menu::save()
     {
         const bool ok = settings.save(iniPath);
+        if (ok && !configPath.empty())
+            settings.writeGameConfig(configPath);
+        if (ok && !networkPath.empty())
+            writeNetworkId(networkPath, settings.networkId);
         if (ok)
             dirty = false;
         status = ok ? "Saved." : "Saving failed.";
@@ -234,7 +395,7 @@ namespace td3
 
     void Menu::draw(float scale, uint64_t logo, float logoAspect)
     {
-        static const char *const names[PageCount] = {"Home", "Video", "Audio", "Controls", "About"};
+        static const char *const names[PageCount] = {"Home", "Video", "Audio", "Controls", "Outputs", "Network / Link", "About"};
         ImGui::BeginGroup();
         if (logo)
             ImGui::Image(static_cast<ImTextureID>(logo), ImVec2(250 * scale, 250 * scale / logoAspect));
@@ -288,6 +449,12 @@ namespace td3
             page_controls(controls);
             dirty |= controls.dirty;
             controls.dirty = false;
+            break;
+        case Outputs:
+            pageOutputs(*this, scale);
+            break;
+        case Network:
+            pageNetwork(*this, scale);
             break;
         default:
             pageAbout();

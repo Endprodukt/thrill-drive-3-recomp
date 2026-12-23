@@ -1,0 +1,23 @@
+{
+  "format": 1,
+  "game": "thrill-drive-3-recomp",
+  "source": "events",
+  "console": "ps2",
+  "versions": ">=0.1.0",
+  "achievements": [
+    {"id": 1, "title": "Seat Belt On", "description": "Start a race", "points": 5, "type": "progression", "event": "race_started", "icon": "car"},
+    {"id": 2, "title": "Back In One Piece", "description": "Drive a race to its result", "points": 10, "type": "win", "event": "race_played", "icon": "flag"},
+    {"id": 3, "title": "Over The Limit", "description": "Reach 100 km/h", "points": 5, "event": "speed_100", "icon": "fast"},
+    {"id": 4, "title": "Reckless", "description": "Reach 150 km/h", "points": 10, "event": "speed_150", "icon": "fast"},
+    {"id": 5, "title": "Thrill Seeker", "description": "Reach 200 km/h", "points": 25, "event": "speed_200", "icon": "rocket"},
+    {"id": 6, "title": "Out Of Your Mind", "description": "Reach 250 km/h", "points": 50, "event": "speed_250", "icon": "flame"},
+    {"id": 7, "title": "That Will Cost You", "description": "Crash hard", "points": 5, "event": "hard_crash", "icon": "bomb"},
+    {"id": 8, "title": "Careful Driver", "description": "Drive a whole race, reaching 150 km/h, without a hard crash", "points": 25, "event": "race_without_hard_crash", "icon": "shield"},
+    {"id": 9, "title": "One More", "description": "Drive three races without closing the game", "points": 10, "event": "three_races_in_a_row", "icon": "timer"},
+    {"id": 10, "title": "Rivals", "description": "Start a race in linked play", "points": 10, "bonus": true, "event": "linked_race", "icon": "together"},
+    {"id": 11, "title": "Full House", "description": "Start a race with four linked cabinets", "points": 25, "bonus": true, "event": "linked_race_4", "icon": "together"}
+  ],
+  "leaderboards": [
+    {"id": 1, "title": "Top Speed", "description": "The highest speed reached in a race, in km/h", "format": "value"}
+  ]
+}

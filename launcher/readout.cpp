@@ -309,6 +309,40 @@ namespace
         fail("Windows reports no loopback interface (127.0.0.1)");
     }
 
+    // Der Fork liegt dem Paket als eine Datei bei (ein ZIP mit nur dem, was dieser eine Lauf braucht) und wird für den
+    // Lauf in den Arbeitsordner gepackt, der danach wieder verschwindet.
+    void unpack(const fs::path &pak, const fs::path &target)
+    {
+        const Bytes zip = readFile(pak);
+        size_t end = zip.size() < 22 ? 0 : zip.size() - 22;
+        while (end && get<uint32_t>(zip, end) != 0x06054b50)
+            --end;
+        if (zip.size() < 22 || get<uint32_t>(zip, end) != 0x06054b50)
+            fail("the setup file of the package is damaged; unpack the whole package again");
+        const uint16_t count = get<uint16_t>(zip, end + 10);
+        size_t at = get<uint32_t>(zip, end + 16);
+        for (uint16_t i = 0; i < count && at + 46 <= zip.size() && get<uint32_t>(zip, at) == 0x02014b50; ++i)
+        {
+            const uint16_t method = get<uint16_t>(zip, at + 10), nameLength = get<uint16_t>(zip, at + 28);
+            const uint32_t packed = get<uint32_t>(zip, at + 20), size = get<uint32_t>(zip, at + 24);
+            const size_t local = get<uint32_t>(zip, at + 42);
+            const std::string name(reinterpret_cast<const char *>(zip.data()) + at + 46, nameLength);
+            at += 46u + nameLength + get<uint16_t>(zip, at + 30) + get<uint16_t>(zip, at + 32);
+            if (name.empty() || name.back() == '/' || name.find("..") != std::string::npos || name.front() == '/' || name.find(':') != std::string::npos)
+                continue;
+            const size_t data = local + 30 + get<uint16_t>(zip, local + 26) + get<uint16_t>(zip, local + 28);
+            Bytes out(size);
+            if (data + packed > zip.size() ||
+                (method == 0 ? packed != size : method != 8 || sinflate(out.data(), static_cast<int>(size), zip.data() + data, static_cast<int>(packed)) != static_cast<int>(size)))
+                fail("the setup file of the package is damaged; unpack the whole package again");
+            if (method == 0)
+                std::memcpy(out.data(), zip.data() + data, size);
+            const fs::path file = target / fs::path(std::u8string(name.begin(), name.end()));
+            fs::create_directories(file.parent_path());
+            writeFile(file, out.data(), out.size());
+        }
+    }
+
     void writeSettings(const fs::path &emulator, const fs::path &work, bool fast)
     {
         const std::string ini = "[UI]\nSettingsVersion = 1\nConfirmShutdown = false\n"
@@ -484,9 +518,10 @@ namespace td3
         return out;
     }
 
-    std::string readProgramFiles(const fs::path &chd, const MachineFiles &machine, const fs::path &emulator, const fs::path &work, const fs::path &elf,
+    std::string readProgramFiles(const fs::path &chd, const MachineFiles &machine, const fs::path &package, const fs::path &work, const fs::path &elf,
                                  InstallProgress &progress)
     {
+        const fs::path emulator = work / "machine";
         std::string error;
         const fs::path log = elf / "setup.log"; // bleibt nur nach einem Fehler liegen
         std::error_code ec;
@@ -498,6 +533,7 @@ namespace td3
                 fs::create_directories(work / folder);
             for (const auto &[name, data] : machine.found)
                 writeFile(name == kBios || name.ends_with("k.bin") || name.ends_with("ks.bin") ? work / "bios" / name : work / name, data.data(), data.size());
+            unpack(package, emulator);
             writeDisk(chd, work / "disk.img", progress);
             progress.total = 0; // ab hier ist die Dauer nicht bekannt
 
@@ -524,7 +560,6 @@ namespace td3
             error = e.what();
         }
         fs::remove_all(work, ec);
-        fs::remove_all(emulator / "inis", ec);
         return error;
     }
 }

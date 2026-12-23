@@ -1,0 +1,528 @@
+{
+  "$schema": "https://recomplauncher.com/schema/recomplauncher.json",
+  "format": 1,
+  "name": "Thrill Drive 3 Recomp",
+  "repo": "Endprodukt/thrill-drive-3-recomp",
+  "inputs": [
+    {
+      "id": "game",
+      "label": "Your hard disk image d44_jab_20050316.chd (MAME set thrild3j)",
+      "help": "thrild3j.zip, kpython2.zip, kek.bin, eks.bin and cks.bin are looked for beside it and one folder up, as MAME keeps them.",
+      "formats": [
+        {
+          "type": "file",
+          "extensions": [
+            "chd"
+          ]
+        }
+      ],
+      "dumps": [
+        {
+          "name": "MAME thrild3j",
+          "size": 262875123,
+          "crc32": "bb43ef2b"
+        }
+      ]
+    },
+    {
+      "id": "files",
+      "label": "Folder with thrild3j.zip, kpython2.zip, kek.bin, eks.bin and cks.bin",
+      "help": "Only needed when these files of your own machine are not beside the disk image. Loose or in MAME's zips, in any subfolder.",
+      "role": "other",
+      "optional": true,
+      "formats": [
+        {
+          "type": "folder"
+        }
+      ]
+    }
+  ],
+  "start": {
+    "program": [
+      "Thrill Drive 3 Launcher.exe"
+    ],
+    "args": [
+      "--play"
+    ]
+  },
+  "prepare": {
+    "program": [
+      "Thrill Drive 3 Launcher.exe"
+    ],
+    "args": [
+      "--prepare",
+      "--game={input:game}",
+      "--files={input:files}"
+    ],
+    "label": "Game data and program files from your disk image",
+    "done": [
+      "{data}/elf/td3.elf"
+    ],
+    "keeps_copy": true
+  },
+  "saves": [
+    "{data}/save/nvram",
+    "{data}/save/raw"
+  ],
+  "config": [
+    {
+      "id": "main",
+      "format": "ini",
+      "file": [
+        {
+          "path": "{install}/thrilldrive3.ini"
+        }
+      ]
+    }
+  ],
+  "settings": [
+    {
+      "id": "window",
+      "label": "Window Mode",
+      "group": "Video",
+      "choices": [
+        {
+          "label": "Fullscreen",
+          "set": {
+            "video/window_mode": "fullscreen"
+          }
+        },
+        {
+          "label": "Borderless",
+          "set": {
+            "video/window_mode": "borderless"
+          }
+        },
+        {
+          "label": "Window",
+          "set": {
+            "video/window_mode": "window"
+          }
+        }
+      ],
+      "defaults": {
+        "video/window_mode": "fullscreen"
+      }
+    },
+    {
+      "id": "scale",
+      "label": "Resolution",
+      "help": "How many times the arcade's 640 x 480 the game draws at.",
+      "group": "Video",
+      "choices": [
+        {
+          "label": "1x (640 x 480)",
+          "set": {
+            "video/internal_scale": "1"
+          }
+        },
+        {
+          "label": "2x",
+          "set": {
+            "video/internal_scale": "2"
+          }
+        },
+        {
+          "label": "3x",
+          "set": {
+            "video/internal_scale": "3"
+          }
+        },
+        {
+          "label": "4x",
+          "set": {
+            "video/internal_scale": "4"
+          }
+        },
+        {
+          "label": "6x",
+          "set": {
+            "video/internal_scale": "6"
+          }
+        },
+        {
+          "label": "8x",
+          "set": {
+            "video/internal_scale": "8"
+          }
+        }
+      ],
+      "defaults": {
+        "video/internal_scale": "4"
+      }
+    },
+    {
+      "id": "aspect",
+      "label": "Aspect Ratio",
+      "help": "4:3 is the cabinet's screen; the wider ones show more of the road at the sides.",
+      "group": "Video",
+      "choices": [
+        {
+          "label": "As the screen",
+          "set": {
+            "video/aspect": "screen"
+          }
+        },
+        {
+          "label": "4:3",
+          "set": {
+            "video/aspect": "4:3"
+          }
+        },
+        {
+          "label": "16:9",
+          "set": {
+            "video/aspect": "16:9"
+          }
+        },
+        {
+          "label": "21:9",
+          "set": {
+            "video/aspect": "21:9"
+          }
+        },
+        {
+          "label": "Stretch",
+          "set": {
+            "video/aspect": "stretch"
+          }
+        }
+      ],
+      "defaults": {
+        "video/aspect": "screen"
+      }
+    },
+    {
+      "id": "vsync",
+      "label": "V-Sync",
+      "group": "Video",
+      "choices": [
+        {
+          "label": "On",
+          "set": {
+            "video/vsync": "1"
+          }
+        },
+        {
+          "label": "Off",
+          "set": {
+            "video/vsync": "0"
+          }
+        }
+      ],
+      "defaults": {
+        "video/vsync": "1"
+      }
+    },
+    {
+      "id": "hud",
+      "label": "Displays in widescreen",
+      "group": "Video",
+      "choices": [
+        {
+          "label": "At the screen's edges",
+          "set": {
+            "video/hud": "edges"
+          }
+        },
+        {
+          "label": "Centre, as in 4:3",
+          "set": {
+            "video/hud": "centre"
+          }
+        },
+        {
+          "label": "25 % out",
+          "set": {
+            "video/hud": "25"
+          }
+        },
+        {
+          "label": "50 % out",
+          "set": {
+            "video/hud": "50"
+          }
+        },
+        {
+          "label": "75 % out",
+          "set": {
+            "video/hud": "75"
+          }
+        }
+      ],
+      "defaults": {
+        "video/hud": "edges"
+      },
+      "help": "Where speed, rank and time sit when the picture is wider than 4:3."
+    },
+    {
+      "id": "filter",
+      "label": "Texture Filtering",
+      "group": "Video",
+      "choices": [
+        {
+          "label": "16x",
+          "set": {
+            "video/anisotropy": "16"
+          }
+        },
+        {
+          "label": "8x",
+          "set": {
+            "video/anisotropy": "8"
+          }
+        },
+        {
+          "label": "4x",
+          "set": {
+            "video/anisotropy": "4"
+          }
+        },
+        {
+          "label": "Off",
+          "set": {
+            "video/anisotropy": "1"
+          }
+        }
+      ],
+      "defaults": {
+        "video/anisotropy": "16"
+      }
+    },
+    {
+      "id": "sound",
+      "label": "Sound",
+      "group": "Audio",
+      "choices": [
+        {
+          "label": "On",
+          "set": {
+            "audio/enabled": "1"
+          }
+        },
+        {
+          "label": "Off",
+          "set": {
+            "audio/enabled": "0"
+          }
+        }
+      ],
+      "defaults": {
+        "audio/enabled": "1"
+      }
+    },
+    {
+      "id": "volume",
+      "label": "Volume",
+      "group": "Audio",
+      "slider": {
+        "key": "audio/volume",
+        "min": 0,
+        "max": 100,
+        "step": 5,
+        "format": "%d"
+      },
+      "defaults": {
+        "audio/volume": "100"
+      }
+    },
+    {
+      "id": "language",
+      "label": "Language",
+      "group": "Game",
+      "choices": [
+        {
+          "label": "English",
+          "set": {
+            "game/language": "english"
+          }
+        },
+        {
+          "label": "Japanese",
+          "set": {
+            "game/language": "japanese"
+          }
+        }
+      ],
+      "defaults": {
+        "game/language": "english"
+      },
+      "help": "Both are Konami's own texts and voices."
+    },
+    {
+      "id": "freeplay",
+      "label": "Free Play",
+      "group": "Game",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "game/free_play": "0"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "game/free_play": "1"
+          }
+        }
+      ],
+      "defaults": {
+        "game/free_play": "0"
+      },
+      "help": "Off: insert a coin with the coin key or button, as on the cabinet."
+    },
+    {
+      "id": "ffb",
+      "label": "Force Feedback",
+      "group": "Wheel",
+      "choices": [
+        {
+          "label": "On",
+          "set": {
+            "ffb/enabled": "1"
+          }
+        },
+        {
+          "label": "Off",
+          "set": {
+            "ffb/enabled": "0"
+          }
+        }
+      ],
+      "defaults": {
+        "ffb/enabled": "1"
+      }
+    },
+    {
+      "id": "ffbstrength",
+      "label": "Force Feedback Strength",
+      "group": "Wheel",
+      "slider": {
+        "key": "ffb/strength",
+        "min": 0,
+        "max": 100,
+        "step": 5,
+        "format": "%d"
+      },
+      "defaults": {
+        "ffb/strength": "100"
+      }
+    },
+    {
+      "id": "notices",
+      "label": "Connection notices in online play",
+      "group": "Network",
+      "choices": [
+        {
+          "label": "On",
+          "set": {
+            "link/notices": "1"
+          }
+        },
+        {
+          "label": "Off",
+          "set": {
+            "link/notices": "0"
+          }
+        }
+      ],
+      "defaults": {
+        "link/notices": "1"
+      },
+      "help": "Who joined or left, who is loading, a weak or lost connection."
+    },
+    {
+      "id": "noticeslan",
+      "label": "Connection notices in the local network",
+      "group": "Network",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "link/notices_lan": "0"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "link/notices_lan": "1"
+          }
+        }
+      ],
+      "defaults": {
+        "link/notices_lan": "0"
+      }
+    },
+    {
+      "id": "ping",
+      "label": "Show the ping in linked play",
+      "group": "Network",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "link/show_ping": "0"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "link/show_ping": "1"
+          }
+        }
+      ],
+      "defaults": {
+        "link/show_ping": "0"
+      }
+    }
+  ],
+  "folders": {
+    "game": [
+      {
+        "path": "{data}/game"
+      }
+    ],
+    "logs": [
+      {
+        "path": "{data}/elf"
+      }
+    ],
+    "network": [
+      {
+        "path": "{install}"
+      }
+    ]
+  },
+  "system": {
+    "windows": {
+      "version": "10",
+      "graphics": {
+        "opengl": "3.3"
+      },
+      "minimum": {
+        "os": "Windows 10 / 11 (64 bit)",
+        "cpu": "A processor with AVX2",
+        "cpu_features": [
+          "avx2"
+        ],
+        "gpu": "OpenGL 3.3",
+        "storage": "About 2 GB free on an NTFS drive for the first start"
+      }
+    }
+  },
+  "actions": [
+    {
+      "id": "logs",
+      "label": "Open Log Folder",
+      "help": "run.log: what the game printed on its last start.",
+      "open": "logs"
+    },
+    {
+      "id": "network",
+      "label": "Open Network Log Folder",
+      "help": "network.log beside the programs: every step of a room and of linked play.",
+      "open": "network"
+    }
+  ]
+}

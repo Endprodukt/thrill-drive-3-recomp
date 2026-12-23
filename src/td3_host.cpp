@@ -1,17 +1,30 @@
-// Fenster, Renderer und Esc-Menü des Spiels nach den Einstellungen des Spielers.
+// Fenster, Renderer und Pause-Menü des Spiels nach den Einstellungen des Spielers.
 #include "td3_menu.h"
 #include "td3_io.h"
+#include "td3_link.h"
+#include "td3_telemetry.h"
+#include "td3_outputs.h"
+#include "td3_room.h"
+#include "td3_achievements.h"
 
 #include "ps2_runtime.h"
 
 #include "imgui.h"
 #include "raylib.h"
+#include "rlgl.h"
 #include "rlImGui.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <iterator>
+#include <string>
+#include <vector>
+
+// (td3_controls: die Menütöne werden Klicks des Lenkrads; der Haken sitzt im SPU2 von PS2Recomp, iop_spu2.cpp)
+extern "C" void (*ps2x_spu2_keyon_hook)(uint32_t core, uint32_t voice, uint32_t startAddress);
 
 namespace
 {
@@ -39,15 +52,29 @@ namespace
             m_settings.apply(video);
             video.hudAreas = {std::begin(kHudAreas), std::end(kHudAreas)};
             m_menu.inGame = true;
+            ps2x_spu2_keyon_hook = [](uint32_t, uint32_t, uint32_t startAddress) { td3::Controls::ffb_sound(startAddress); };
+            m_menu.configPath = td3::gameConfigPath();
             m_menu.page = td3::Menu::Video;
             m_menu.startedHighResolution = m_settings.highResolution;
+            td3::startOutputs(m_settings.outputMode, m_settings.outputPort, m_settings.outputGame);
+            m_menu.networkPath = std::filesystem::path(m_menu.configPath).replace_filename("network.xml").string();
+            m_settings.networkId = td3::readNetworkId(m_menu.networkPath);
+            startLink();
+            td3::linkSetPhase(td3::LinkPhase::Starting);
             video.unthrottled = true;
             video.volume = 0.0f;
         }
 
         bool Draw(PS2Runtime &runtime, PS2HostVideo &video) override
         {
-            updateInput();
+            const bool open = drawFrame(runtime, video);
+            saveShot();
+            return open;
+        }
+
+        bool drawFrame(PS2Runtime &runtime, PS2HostVideo &video)
+        {
+            updateInput(runtime);
             if (m_loading)
             {
                 m_loading = !gameShown(runtime);
@@ -56,10 +83,25 @@ namespace
                 else
                 {
                     UnloadTexture(m_picture);
+                    m_shownAt = GetTime();
                     video.unthrottled = false;
                     m_settings.apply(video);
                 }
                 return false;
+            }
+            skipWait(runtime, video);
+            const td3::LinkPhase phase = linkPhase(runtime);
+            td3::linkSetPhase(phase);
+            m_phase = phase;
+            if (td3::g_gameConfigChanged.exchange(false))
+                m_settings.readGameConfig(td3::gameConfigPath()); // im Testmenü gespeichert: das Pause-Menü zeigt dieselben Werte
+            const bool quitKey = m_controls.action_active("quit"), quitPressed = quitKey && !m_quitHeld;
+            m_quitHeld = quitKey;
+            if (quitPressed && !m_menu.busy)
+            {
+                if (m_menu.dirty)
+                    m_menu.save();
+                runtime.requestStop();
             }
             const bool menuKey = m_controls.action_active("menu"), menuPressed = menuKey && !m_menuHeld;
             m_menuHeld = menuKey;
@@ -73,7 +115,10 @@ namespace
                     m_menu.save();
             }
             if (!m_open)
+            {
+                linkNotice(phase);
                 return false;
+            }
 
             const float width = static_cast<float>(GetRenderWidth()), height = static_cast<float>(GetRenderHeight());
             const float scale = std::min(std::max(1.0f, GetWindowScaleDPI().y), std::max(0.75f, height / 640.0f));
@@ -127,6 +172,245 @@ namespace
             return (state[0] == kOpeningLogo && state[1] >= kLogoStep) || m_controls.action_active("test") || GetTime() > kLoadingLimit;
         }
 
+        // Zwischen der Autowahl und dem Rennen lädt das Spiel und zeigt dazu gut 20 s lang zwei Hinweise; nach dem Ergebnis
+        // lädt es den Vorspann neu, bei schwarzem Bild. So lange läuft es ungebremst und stumm; im Verbund nicht, dort
+        // warten die Geräte aufeinander.
+        void skipWait(PS2Runtime &runtime, PS2HostVideo &video)
+        {
+            uint32_t section, ready;
+            std::memcpy(&section, runtime.memory().getRDRAM() + kOpeningState, sizeof(section));
+            std::memcpy(&ready, runtime.memory().getRDRAM() + kRaceReady, sizeof(ready));
+            if (section == kOpeningDecision)
+                m_wait = Wait::Race;
+            else if (section < kOpeningLogo && m_section > kOpeningDecision)
+                m_wait = Wait::Opening;
+            else if (m_wait == Wait::Race && section < kOpeningDecision)
+                m_wait = Wait::None;
+            m_section = section;
+            if (td3::linkActive() || m_controls.action_active("test"))
+                m_wait = Wait::None;
+            const bool waiting = (m_wait == Wait::Race && section > kOpeningDecision && ready == 0) ||
+                                 (m_wait == Wait::Opening && section < kOpeningLogo);
+            if (waiting && !video.unthrottled)
+            {
+                m_waitEnds = GetTime() + kWaitLimit;
+                video.unthrottled = true;
+                video.volume = 0.0f;
+            }
+            else if (video.unthrottled && (!waiting || GetTime() > m_waitEnds))
+            {
+                m_wait = Wait::None;
+                video.unthrottled = false;
+                m_settings.apply(video);
+            }
+        }
+
+        // Was dieses Spiel gerade tut, für die anderen im Verbund: aus dem Abschnitt des Vorspanns (6 Logo, 7 Film, 8 Titel,
+        // 12 Strecke und Lage, 13 Auto, 14 "Your selection", 15/16 Hinweise, dann bleibt 16 bis nach dem Ergebnis)
+        td3::LinkPhase linkPhase(PS2Runtime &runtime)
+        {
+            uint32_t section, ready;
+            std::memcpy(&section, runtime.memory().getRDRAM() + kOpeningState, sizeof(section));
+            std::memcpy(&ready, runtime.memory().getRDRAM() + kRaceReady, sizeof(ready));
+            m_raceShown = section > kOpeningDecision && (m_raceShown || ready);
+            if (section < kOpeningLogo)
+                return td3::LinkPhase::Starting;
+            if (section < kOpeningCourse)
+                return td3::LinkPhase::Attract;
+            if (section <= kOpeningDecision)
+                return td3::LinkPhase::Selecting;
+            return m_raceShown ? td3::LinkPhase::Racing : td3::LinkPhase::Loading;
+        }
+
+        // Der Verbund sagt im Bild, was die Verbindung tut, und in network.log (wie im MidV Recomp, link_notice_tick): ein
+        // Gast, der den Gastgeber noch nicht erreicht hat, ein Gastgeber, bei dem noch niemand ist, wer dazukam oder ging,
+        // was die anderen tun, während man wählt oder lädt, eine schwache Leitung (Ping über 200 ms oder ein Zehntel der
+        // Pakete verloren) und eine, die nichts mehr bringt. [link] notices schaltet es für das Internet, notices_lan für
+        // das lokale Netz, show_ping zeigt dauernd den Ping. Jedes Bild, solange das Menü zu ist.
+        void linkNotice(td3::LinkPhase own)
+        {
+            const td3::LinkStatus st = td3::linkStatus();
+            std::vector<std::string> lines;
+            bool warning = false;
+            int kind = 0; // was gesagt wird, fürs Log: 1 nicht erreicht, 2 unterbrochen, 3 schwach, 4 kein Verbund, 5 abgewiesen
+            const double t = GetTime(), running = t - m_shownAt;
+            const bool host = st.mode == 1, connected = host || st.hostReached;
+            int count = 0;
+            for (int id = 1; id <= 8; ++id)
+                count += st.cabinet[id].here;
+            const auto label = [&](int id) { return st.cabinet[id].name.empty() ? "Cabinet " + std::to_string(id) : st.cabinet[id].name; };
+            const auto linked = [&](const std::string &what) { return what + " - " + std::to_string(count + 1) + " players are linked"; };
+            if (!st.mode)
+            {
+                if (!st.problem.empty() && running < 20.0)
+                {
+                    lines = {st.problem, "This game runs alone."};
+                    warning = true;
+                    kind = 4;
+                }
+            }
+            else if (connected)
+            {
+                for (int id = 1; id <= 8; ++id)
+                {
+                    const td3::LinkCabinet &c = st.cabinet[id];
+                    const bool was = m_peers & (1u << id);
+                    if (c.here && !was && (host || m_linked))
+                        event(linked(label(id) + " has joined"), 5.0);
+                    else if (!c.here && was)
+                        event(count ? linked(m_names[id] + " has left") : "The other players have left - you play alone", 5.0);
+                    else if (c.here && own == td3::LinkPhase::Attract && c.phase == td3::LinkPhase::Selecting && m_phases[id] == td3::LinkPhase::Attract)
+                        event(label(id) + " starts a race - press START to join in", 6.0);
+                    if (c.here)
+                        m_names[id] = label(id);
+                    m_phases[id] = c.here ? c.phase : td3::LinkPhase::Unknown;
+                    m_peers = (m_peers & ~(1u << id)) | (c.here ? 1u << id : 0u);
+                }
+                if (!host && !m_linked && count)
+                    event(linked("Connected to the host"), 4.0);
+                m_linked = m_linked || count;
+            }
+            if (st.mode && !connected)
+            {
+                if (!st.problem.empty())
+                {
+                    lines.push_back(st.problem);
+                    if (st.searching && running >= 10.0)
+                        lines.push_back("None found yet. Is the host's game running in this network?");
+                    warning = !st.searching;
+                    kind = warning ? 5 : 0;
+                }
+                else if (m_linked)
+                {
+                    lines.push_back(TextFormat("The connection to the host is interrupted (%d s). This game keeps trying.", st.silentMs / 1000));
+                    warning = true;
+                    kind = 2;
+                }
+                else if (running >= 10.0)
+                {
+                    lines.push_back(TextFormat("The host is not reached (%d s). Is the host's game running?", static_cast<int>(running)));
+                    lines.push_back("This game keeps trying; network.log beside the programs says why.");
+                    warning = true;
+                    kind = 1;
+                }
+                else if (running >= 2.0)
+                    lines.push_back("Connecting to the host ...");
+            }
+            else if (st.mode && !count)
+            {
+                if (t < m_eventUntil)
+                    lines.push_back(m_event);
+                else if (host && !m_linked && running < 12.0)
+                    lines.push_back("Linked play: waiting for the other players to join");
+            }
+            else if (st.mode)
+            {
+                if (st.silentMs > 2500)
+                {
+                    lines.push_back(TextFormat("Connection interrupted: nothing from the other players for %d s", st.silentMs / 1000));
+                    warning = true;
+                    kind = 2;
+                }
+                else
+                {
+                    // (sechs Sekunden lang, dann eine Minute Ruhe: auf einer schwachen Leitung stünde es sonst dauernd da)
+                    if ((st.worstPingMs > 200 || st.lossPercent >= 10) && t > m_weakUntil + 60.0)
+                        m_weakUntil = t + 6.0;
+                    if (t < m_weakUntil)
+                    {
+                        lines.push_back(st.worstPingMs >= 0 ? TextFormat("Weak connection: ping %d ms, %d %% lost - the other cars may jump", st.worstPingMs, st.lossPercent)
+                                                            : "Weak connection - the other cars may jump");
+                        warning = true;
+                        kind = 3;
+                    }
+                    else if (t < m_eventUntil)
+                        lines.push_back(m_event);
+                    else if (own == td3::LinkPhase::Selecting || own == td3::LinkPhase::Loading)
+                    {
+                        // während man wählt oder wartet: was die anderen tun
+                        static const char *const doing[] = {"", "'s game is starting", "", " is choosing course and car", " is loading the race", " is in a race"};
+                        for (int id = 1; id <= 8; ++id)
+                            if (st.cabinet[id].here && *doing[static_cast<int>(st.cabinet[id].phase)])
+                                lines.push_back(label(id) + doing[static_cast<int>(st.cabinet[id].phase)]);
+                    }
+                }
+            }
+            if (kind != m_said)
+            {
+                if (kind)
+                    room::log("link: notice over the game - %s (ping %d ms, %d %% lost, %d ms since anything arrived)", lines[0].c_str(), st.worstPingMs, st.lossPercent, st.silentMs);
+                else
+                    room::log("link: the notice over the game is gone (ping %d ms, %d %% lost)", st.worstPingMs, st.lossPercent);
+                m_said = kind;
+            }
+            // (ein Verbund, der gar nicht zustande kam, hat keine Adressen: dann gilt, was für eines von beiden an ist)
+            if (!(st.mode ? (st.local ? m_settings.linkNoticesLan : m_settings.linkNotices) : m_settings.linkNotices || m_settings.linkNoticesLan))
+                lines.clear();
+            std::string ping;
+            if (m_settings.linkShowPing && connected && count)
+                ping = st.worstPingMs < 0 ? "Ping not measured" : st.lossPercent ? TextFormat("Ping %d ms, %d %% lost", st.worstPingMs, st.lossPercent) : TextFormat("Ping %d ms", st.worstPingMs);
+            if (lines.empty() && ping.empty())
+                return;
+
+            const float width = static_cast<float>(GetRenderWidth()), height = static_cast<float>(GetRenderHeight());
+            loadFont();
+            rlImGuiBegin();
+            ImGui::PushFont(m_font, kFontSize);
+            ImDrawList &list = *ImGui::GetForegroundDrawList();
+            ImFont *font = ImGui::GetFont();
+            const float size = std::max(16.0f, height / 26.0f), pad = size * 0.45f, round = size * 0.35f;
+            if (!lines.empty())
+            {
+                // ein Kasten über dem unteren Bildrand, mittig
+                float widest = 0.0f;
+                for (const std::string &line : lines)
+                    widest = std::max(widest, font->CalcTextSizeA(size, FLT_MAX, 0.0f, line.c_str()).x);
+                const float tall = static_cast<float>(lines.size()) * size * 1.3f, left = (width - widest) * 0.5f - 2.0f * pad;
+                float y = height * 0.76f - tall;
+                const ImVec2 from(left, y - pad), to(left + widest + 4.0f * pad, y + tall + pad * 0.6f);
+                list.AddRectFilled(from, to, IM_COL32(8, 10, 14, 205), round);
+                if (warning)
+                    list.AddRect(from, to, IM_COL32(255, 180, 50, 230), round, 0, std::max(1.0f, size / 12.0f));
+                for (const std::string &line : lines)
+                {
+                    list.AddText(font, size, ImVec2((width - font->CalcTextSizeA(size, FLT_MAX, 0.0f, line.c_str()).x) * 0.5f, y), warning ? IM_COL32(255, 205, 110, 255) : IM_COL32_WHITE, line.c_str());
+                    y += size * 1.3f;
+                }
+            }
+            if (!ping.empty())
+            {
+                // klein am linken Rand unter der Zeitanzeige (die im Breitbild dort steht)
+                const float small = size * 0.7f;
+                const ImVec2 at(small * 0.8f, height * 0.12f), text = font->CalcTextSizeA(small, FLT_MAX, 0.0f, ping.c_str());
+                list.AddRectFilled(ImVec2(at.x - small * 0.4f, at.y - small * 0.2f), ImVec2(at.x + text.x + small * 0.4f, at.y + text.y + small * 0.2f), IM_COL32(8, 10, 14, 150), small * 0.3f);
+                list.AddText(font, small, at, st.worstPingMs > 200 || st.lossPercent >= 10 ? IM_COL32(255, 205, 110, 255) : IM_COL32(220, 225, 235, 255), ping.c_str());
+            }
+            ImGui::PopFont();
+            rlImGuiEnd();
+        }
+
+        void event(const std::string &what, double seconds)
+        {
+            m_event = what;
+            m_eventUntil = GetTime() + seconds;
+            room::log("link: %s", what.c_str());
+        }
+
+        // Für Tests: TD3_SHOTS=<Ordner> legt jede Sekunde ein Bild des fertigen Fensterinhalts ab (shot_<Sekunde>.png).
+        // Bilder von außen (PrintWindow, Bildschirmfoto) bleiben stehen, wenn der Bildschirm aus ist.
+        void saveShot()
+        {
+            static const char *folder = std::getenv("TD3_SHOTS");
+            if (!folder || GetTime() < m_nextShot)
+                return;
+            m_nextShot = std::floor(GetTime()) + 1.0;
+            rlDrawRenderBatchActive();
+            const int width = GetRenderWidth(), height = GetRenderHeight();
+            Image image{rlReadScreenPixels(width, height), width, height, 1, PIXELFORMAT_UNCOMPRESSED_R8G8B8A8};
+            ExportImage(image, TextFormat("%s/shot_%03d.png", folder, static_cast<int>(m_nextShot) - 1));
+            UnloadImage(image);
+        }
+
         void drawLoading()
         {
             if (!m_picture.id)
@@ -157,14 +441,14 @@ namespace
         }
 
         // Geräte lesen, dem Spiel melden, was gedrückt ist, und seine Kraft ans Lenkrad geben
-        void updateInput()
+        void updateInput(PS2Runtime &runtime)
         {
             if (!m_inputStarted)
             {
                 m_inputStarted = true;
                 const HWND window = static_cast<HWND>(GetWindowHandle());
                 m_menu.controls.window = window;
-                m_hub.init(window, m_settings.controls.ignore_devices, false, m_settings.controls.sdl_gamepads);
+                m_hub.init(window, m_settings.controls.ignore_devices, false, m_settings.controls.sdl_gamepads, m_settings.controls.known_pads);
                 m_ffbEnabled = m_settings.ffb.enabled, m_ffbDevice = m_settings.ffb.device, m_steer = m_settings.controls.steer.device;
                 startForce();
                 // Testläufe schicken Tasten als Fensternachrichten, die nur raylib sieht (tools/drive.py)
@@ -188,10 +472,43 @@ namespace
             td3::CabinetForce wheel;
             if (!m_open && force.ageMs < kForceTimeout)
                 wheel = {force.torque, force.shake, force.period, force.damping, true};
+            // die Fahrdaten: für das Telemetrie-Force-Feedback und für Recomp Achievements
+            if (!m_achievements)
+                td3::achievementsInit(runtime.memory().getRDRAM());
+            m_achievements = true;
+            td3::Telemetry car;
+            if (m_settings.ffb.model == 1 || td3::achievementsActive())
+                car = td3::readTelemetry(runtime.memory().getRDRAM(), GetTime());
+            if (m_settings.ffb.model == 1)
+                m_controls.ffb_telemetry(wheel.live ? car : td3::Telemetry{}, GetTime());
+            {
+                int players = 1;
+                for (uint32_t bits = m_peers; bits; bits &= bits - 1) // die anderen im Verbund
+                    players++;
+                td3::achievementsFrame(m_phase, players, car);
+            }
             if (!m_open)
                 m_controls.ffb_update(wheel);
             else if (m_hub.ffb_active())
                 m_controls.ffb_update({});
+        }
+
+        // Der Verbund nach thrilldrive3.ini (lokales Netz) oder, aus einem Raum des Launchers, nach TD3_LINK (host|join),
+        // TD3_LINK_ADDRESS, TD3_LINK_PORT und TD3_LINK_ID für diesen Start
+        void startLink()
+        {
+            int mode = m_settings.linkMode, port = m_settings.linkPort, id = m_settings.networkId;
+            std::string address = m_settings.linkAddress;
+            if (const char *room = std::getenv("TD3_LINK"); room && *room)
+            {
+                mode = std::string(room) == "host" ? 1 : 2;
+                const char *a = std::getenv("TD3_LINK_ADDRESS"), *p = std::getenv("TD3_LINK_PORT"), *i = std::getenv("TD3_LINK_ID");
+                address = a ? a : "";
+                port = p ? std::clamp(std::atoi(p), 1, 65535) : port;
+                id = i ? std::clamp(std::atoi(i), 1, 4) : id;
+            }
+            // (der Name, den der Launcher vorgibt, sagt den anderen nichts: dann heißt dieser Automat nach seiner Nummer)
+            td3::startLink(mode, address, port, static_cast<uint8_t>(id), m_settings.playerName == "Player" ? "" : m_settings.playerName, m_settings.linkSmooth);
         }
 
         void startForce()
@@ -224,15 +541,41 @@ namespace
         td3::InputHub m_hub;
         td3::Controls m_controls{m_settings, m_hub};
         td3::Menu m_menu{m_settings, td3::settingsPath(), m_hub, m_controls};
-        bool m_inputStarted = false, m_menuHeld = false, m_backHeld = false;
+        bool m_inputStarted = false, m_menuHeld = false, m_backHeld = false, m_quitHeld = false;
         bool m_ffbEnabled = true;
         std::string m_ffbDevice, m_steer; // womit die Kraftausgabe zuletzt gestartet wurde
         ImFont *m_font = nullptr;
         bool m_open = false;
 
         static constexpr uint32_t kOpeningState = 0x1ee9538, kOpeningLogo = 6, kLogoStep = 20;
+        static constexpr uint32_t kOpeningCourse = 12;   // die Wahl der Strecke; davor Logo, Film und Titel
+        static constexpr uint32_t kOpeningDecision = 14; // openProcTitle_ProgDecision ("Your selection")
+        static constexpr uint32_t kRaceReady = 0x4a06d8; // 0, bis das Rennen geladen ist und die Kamerafahrt beginnt
+        static constexpr double kWaitLimit = 30.0;       // Sekunden
         static constexpr double kLoadingLimit = 60.0; // s
         bool m_loading = true;
+        enum class Wait
+        {
+            None,
+            Race,    // das Auto ist gewählt, das Rennen noch nicht da
+            Opening, // das Rennen ist vorbei, der Vorspann noch nicht da
+        };
+        Wait m_wait = Wait::None;
+        uint32_t m_section = 0; // Abschnitt des Vorspanns im letzten Bild
+        double m_waitEnds = 0.0;
+        // Hinweise des Verbunds (linkNotice)
+        double m_shownAt = 0.0;   // seit wann das Spiel zu sehen ist
+        bool m_raceShown = false; // das Rennen ist geladen
+        bool m_linked = false;    // es war schon jemand verbunden
+        td3::LinkPhase m_phase = td3::LinkPhase::Unknown; // was dieses Spiel gerade tut
+        bool m_achievements = false;                      // Recomp Achievements ist angemeldet
+        uint32_t m_peers = 0;     // wer im letzten Bild da war, Bit n = ID n
+        std::string m_names[9];
+        td3::LinkPhase m_phases[9]{};
+        std::string m_event;      // was zuletzt geschah, bis m_eventUntil
+        double m_eventUntil = 0.0, m_weakUntil = -100.0;
+        int m_said = 0;
+        double m_nextShot = 0.0;
         Texture2D m_picture{};
     };
 

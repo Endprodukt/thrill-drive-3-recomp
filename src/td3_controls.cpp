@@ -4,6 +4,7 @@
 #endif
 #include <windows.h>
 #include "td3_controls.h"
+#include "td3_ffb_telemetry.h"
 
 #include <algorithm>
 #include <cctype>
@@ -266,6 +267,14 @@ float steer_response(float raw, int source, const ControlSettings &c)
 	return c.stick_mode == 0 ? std::clamp(v, -1.0f, 1.0f) : v;
 }
 
+float stick_follow(float wheel, float target, int smoothing_ms, float frames)
+{
+	if (smoothing_ms <= 0) return target;
+	float step = frames * (1000.0f / 60.0f) / float(smoothing_ms);
+	if (wheel * target >= 0 && std::fabs(target) < std::fabs(wheel)) step *= 2.0f;
+	return wheel + std::clamp(target - wheel, -step, step);
+}
+
 float pedal_response(float p, int deadzone, int full, int linearity)
 {
 	const float dz = float(std::clamp(deadzone, 0, 90)) / 100.0f;
@@ -298,7 +307,8 @@ void Controls::update(CabinetInputs &out, bool focused, float dt, bool menu)
 	out.belt = active("belt");
 	out.gearUp = active("shift_up");
 	out.gearDown = active("shift_down");
-	active("menu");   // (not cabinet inputs: the host asks action_active("menu"), the menu menu_nav())
+	active("menu");   // (not cabinet inputs: the host asks action_active("menu") and "quit", the menu menu_nav())
+	active("quit");
 	active("menu_accept");
 	active("menu_back");
 
@@ -370,7 +380,7 @@ void Controls::update(CabinetInputs &out, bool focused, float dt, bool menu)
 	}
 	m_steer_src = kSteerNone;
 	m_steer_raw = 0;
-	float steer = 0;
+	float steer = 0, stick = 0;   // (stick: the direct sticks' answer, which the wheel follows)
 	bool rel_stick = false;
 	float rel_speed = 0;
 	for (int k = 0; k < nsin; k++)
@@ -382,6 +392,7 @@ void Controls::update(CabinetInputs &out, bool focused, float dt, bool menu)
 			rel_stick = true;
 			if (std::fabs(r) > std::fabs(rel_speed)) rel_speed = r;
 		}
+		else if (sin[k].src != kSteerWheel) { if (std::fabs(r) > std::fabs(stick)) stick = r; }
 		else if (std::fabs(r) > std::fabs(steer)) steer = r;
 	}
 	if (rel_stick)
@@ -399,7 +410,12 @@ void Controls::update(CabinetInputs &out, bool focused, float dt, bool menu)
 		}
 		if (std::fabs(m_stick_wheel) > std::fabs(steer)) steer = m_stick_wheel;
 	}
-	else m_stick_wheel = steer;
+	else
+	{
+		// direct: the wheel follows the stick (stick_smoothing); under the menu, whose cursor the stick moves, it rests
+		m_stick_wheel = menu ? m_stick_wheel : stick_follow(m_stick_wheel, stick, c.stick_smoothing, frames);
+		if (std::fabs(m_stick_wheel) > std::fabs(steer)) steer = m_stick_wheel;
+	}
 	if (std::fabs(key_steer) > std::fabs(steer)) steer = key_steer;
 
 	// pedals: the travel (0..1) of the bound axes (the further pressed), else an Xbox pad's trigger, then its answer
@@ -639,6 +655,9 @@ struct Controls::FxState
 	CabinetForce force;
 	float steer = 0, strength = 1, direction = -1;
 	float shake = 0;        // the vibration's strength now, 0..1
+	FfbTelemetry model;     // the force from the car's state (FfbSettings::model 1)
+	bool use_model = false;
+	float menu = 1;         // ...the game's own force outside a race, with the model
 };
 
 namespace {
@@ -646,13 +665,24 @@ namespace {
 // the game's own centring law (its function at 0x379290): 16 + 32 |x| against the steering
 constexpr float kCentreBase = 16.0f, kCentreSlope = 32.0f, kTorqueFull = 127.0f;
 constexpr int kCentreDampingMax = 32 + 64;
-constexpr float kCentreSoft = 0.04f;        // the step at the centre is spread over this much of the travel
+constexpr float kCentreSoft = 0.15f;        // the law's step at the centre is spread over this much of the travel
 // The board's units for the vibration's period are not documented: large values are slow (a crash 21, a hit 4).
 constexpr float kPeriodBase = 0.012f, kPeriodUnit = 0.006f;
 constexpr float kShakeFade = 0.12f;         // seconds a vibration takes to die away after its command
 constexpr float kDamping = 0.25f / 127.0f;
 
+// The menus' sounds, by where they lie in the sound chip's memory (the same at every start): moving the choice, and
+// confirming or starting. Outside a race the telemetry model turns them into clicks of the wheel.
+constexpr uint32_t kSoundMove = 0x5280, kSoundConfirm = 0x43c0, kSoundStart = 0x3760;
+std::atomic<uint32_t> g_soundMoves{0}, g_soundConfirms{0};
+
 } // namespace
+
+void Controls::ffb_sound(uint32_t startAddress)
+{
+	if (startAddress == kSoundMove) g_soundMoves.fetch_add(1, std::memory_order_relaxed);
+	else if (startAddress == kSoundConfirm || startAddress == kSoundStart) g_soundConfirms.fetch_add(1, std::memory_order_relaxed);
+}
 
 void Controls::fx_thread_start()
 {
@@ -664,7 +694,9 @@ void Controls::fx_thread_start()
 		LARGE_INTEGER f, t0, t1;
 		QueryPerformanceFrequency(&f);
 		QueryPerformanceCounter(&t0);
-		float torque = 0, shake = 0, period = kPeriodBase, phase = 0;
+		float torque = 0, shake = 0, period = kPeriodBase, phase = 0, lastSteer = 0, steerVel = 0, click = 0, clickPhase = 0, clickBuzz = 0;
+		uint32_t moves = g_soundMoves.load(), confirms = g_soundConfirms.load();
+		double lastClick = 0, clock = 0;
 		while (m_fx->run)
 		{
 			QueryPerformanceCounter(&t1);
@@ -679,9 +711,10 @@ void Controls::fx_thread_start()
 			}
 			float want = float(force.torque) / kTorqueFull;
 			const float x = std::fabs(steer);
-			// (a force that pulls to the centre within the law's range is the centring; the test menu's wheel check, whose
-			// damping is 254, is passed on as it is)
-			if (force.torque != 0 && std::abs(force.torque) <= int(kCentreBase + kCentreSlope) && force.damping <= kCentreDampingMax && (force.torque > 0) == (steer < 0))
+			// (a force within the law's range is the centring, whichever way the last command pulled: the wheel may have
+			// crossed the centre since, and the old direction would push it on. The test menu's wheel check, whose damping
+			// is 254, is passed on as it is)
+			if (force.torque != 0 && std::abs(force.torque) <= int(kCentreBase + kCentreSlope) && force.damping <= kCentreDampingMax)
 				want = (steer < 0 ? 1.0f : -1.0f) * (kCentreBase * std::min(1.0f, x / kCentreSoft) + kCentreSlope * x) / kTorqueFull;
 			torque += (want - torque) * std::min(1.0f, dt / 0.02f);
 			if (force.shake > 0)
@@ -692,14 +725,41 @@ void Controls::fx_thread_start()
 			else shake = std::max(0.0f, shake - dt / kShakeFade);
 			if (!force.live) torque = shake = 0;
 			phase = std::fmod(phase + dt / period, 1.0f);
-			const float out = torque + shake * std::sin(phase * 6.2831853f);
+			float out = torque + shake * std::sin(phase * 6.2831853f);
+			float damper = force.live ? float(force.damping) * kDamping : 0.0f;
+			const float steerNow = steer;
 			{
 				std::lock_guard<std::mutex> lk(m_fx->mtx);
 				m_fx->shake = shake;
+				// the telemetry force in a race (the game's force goes on outside it: menus, attract, results)
+				if (m_fx->use_model && m_fx->model.active())
+				{
+					out = m_fx->model.step(dt);
+					damper = m_fx->model.damper();
+					moves = g_soundMoves.load(std::memory_order_relaxed);   // (the race's sounds are no menu clicks)
+					confirms = g_soundConfirms.load(std::memory_order_relaxed);
+				}
+				else if (m_fx->use_model)
+				{
+					// a click when the choice moves (its sound plays): a short push the way the wheel is turned; confirming
+					// or starting: a short buzz. Nothing while the game loads (it sends no force then).
+					const uint32_t m = g_soundMoves.load(std::memory_order_relaxed), c = g_soundConfirms.load(std::memory_order_relaxed);
+					const float k = force.live ? m_fx->model.clicks() : 0.0f;
+					if (m != moves && clock - lastClick > 0.2) { click = (steerVel < 0 ? -0.45f : 0.45f) * k; lastClick = clock; }
+					if (c != confirms) { clickBuzz = 0.4f * k; clickPhase = 0; }
+					moves = m; confirms = c;
+					out = force.live ? out * m_fx->menu + click + clickBuzz * std::sin(clickPhase * 6.2831853f) : 0.0f;
+					click *= std::exp(-dt * 45.0f);
+					clickBuzz *= std::exp(-dt * 18.0f);
+					clickPhase = std::fmod(clickPhase + dt * 30.0f, 1.0f);
+				}
 			}
+			steerVel += ((steerNow - lastSteer) / std::max(dt, 1e-4f) - steerVel) * std::min(1.0f, dt / 0.1f);
+			lastSteer = steerNow;
+			clock += dt;
 			if (m_hub.ffb_active())
 			{
-				m_hub.ffb_set_damper(force.live ? float(force.damping) * kDamping * std::min(1.0f, strength) : 0.0f);
+				m_hub.ffb_set_damper(damper * std::min(1.0f, strength));
 				m_hub.ffb_set(std::clamp(out * direction * strength, -1.0f, 1.0f));
 			}
 			Sleep(4);
@@ -729,12 +789,32 @@ void Controls::ffb_update(const CabinetForce &force)
 		std::lock_guard<std::mutex> lk(m_fx->mtx);
 		// (the motor follows a wheel that steers; while keys or a pad drive, it stays loose)
 		m_fx->force = m_steer_src == kSteerWheel ? force : CabinetForce{};
-		m_fx->steer = m_steer_out;
+		// (the centring follows where the wheel stands, before the deadzone: inside it there would be no force at all, and
+		// a step at its edge that makes the wheel swing)
+		m_fx->steer = m_steer_src == kSteerWheel ? std::clamp(m_steer_raw * 100.0f / float(std::max(1, m_s.controls.steer_range)), -1.0f, 1.0f) : m_steer_out;
 		m_fx->strength = f.enabled ? float(f.strength) / 100.0f : 0.0f;
 		m_fx->direction = f.invert ? 1.0f : -1.0f;   // (the game's force is negated by default; "invert" takes that back)
+		m_fx->use_model = f.model == 1;
+		const auto pc = [](int v) { return float(v) / 100.0f; };
+		m_fx->model.configure({pc(f.master), pc(f.aligning), pc(f.cornering), pc(f.slip), pc(f.traction), pc(f.damping), pc(f.standstill),
+		                       pc(f.engine), pc(f.rev), pc(f.shift), pc(f.collision), pc(f.contact), pc(f.wall), pc(f.surface), pc(f.bump),
+		                       pc(f.brake), pc(f.menu), pc(f.notches)});
+		m_fx->menu = pc(f.menu);
 	}
-	const float shake = force.live && f.rumble ? std::min(1.0f, float(force.shake) / 64.0f) * float(f.rumble_strength) / 100.0f : 0.0f;
+	float shake = force.live && f.rumble ? std::min(1.0f, float(force.shake) / 64.0f) * float(f.rumble_strength) / 100.0f : 0.0f;
+	if (m_fx && f.model == 1 && f.rumble)
+	{
+		std::lock_guard<std::mutex> lk(m_fx->mtx);
+		if (m_fx->model.active()) shake = m_fx->model.vibration() * float(f.rumble_strength) / 100.0f;
+	}
 	m_hub.rumble_all(std::min(1.0f, shake), std::min(1.0f, shake * 0.7f));
+}
+
+void Controls::ffb_telemetry(const Telemetry &t, double now)
+{
+	if (!m_fx || m_s.ffb.model != 1) return;
+	std::lock_guard<std::mutex> lk(m_fx->mtx);
+	m_fx->model.frame(m_steer_src == kSteerWheel ? t : Telemetry{}, now, m_fx->steer);
 }
 
 void Controls::ffb_stop()
