@@ -5078,10 +5078,10 @@ index 0000000..70af30e
 +#endif
 diff --git a/ps2xRuntime/src/lib/gs/gs_hd_vulkan.cpp b/ps2xRuntime/src/lib/gs/gs_hd_vulkan.cpp
 new file mode 100644
-index 0000000..e2d575e
+index 0000000..516fe49
 --- /dev/null
 +++ b/ps2xRuntime/src/lib/gs/gs_hd_vulkan.cpp
-@@ -0,0 +1,2800 @@
+@@ -0,0 +1,2863 @@
 +#define VK_USE_PLATFORM_WIN32_KHR
 +#define NOMINMAX
 +#define WIN32_LEAN_AND_MEAN
@@ -5198,6 +5198,8 @@ index 0000000..e2d575e
 +    constexpr VkFormat kDistanceFormat = VK_FORMAT_R32_SFLOAT;
 +    constexpr uint32_t kGlowLevels = 6u;
 +    constexpr size_t kLights = 48u;
++    constexpr float kPi = 3.14159265f;
++    constexpr float kFrameLeft = -64.0f, kFrameTop = -144.0f, kFrameSize = 768.0f; // of the picture of a cockpit
 +    constexpr float kFocalLength = 312.0f;      // of the race's camera in original pixels, fitted to the right angles of its buildings
 +    constexpr float kDepthPerQ = 167772.16f;    // as in the recorder
 +    constexpr uint32_t kSampleGrid = 16u;       // the colours of a texture kept for its lights, per side
@@ -5432,6 +5434,19 @@ index 0000000..e2d575e
 +    // the wind of the drive has pushed them over it, in original pixels.
 +    float glassTime = 0.0f, glassFall = 0.0f, glassBlow = 0.0f;
 +    std::chrono::steady_clock::time_point glassSeen{};
++    // The pillar beside the driver: where its edge crosses the height kFoot, in halves of the picture's width from its
++    // middle, and how far it leans outwards from there to the height kHead, in the same measure. The wipers turn back
++    // beside it. The game has right-hand and left-hand drive cars and lorries, each with a cockpit of their own.
++    struct Pillar
++    {
++        float foot = 0.0f, lean = 0.0f;
++        bool left = false; // the driver sits on the left
++    };
++    static constexpr float kFoot = 270.0f, kHead = 120.0f;
++    std::unordered_map<uint64_t, Pillar> cockpits; // by the texture of the cockpit's frame
++    Pillar pillar;                                 // of the car being driven; foot 0: not seen yet
++    void FindPillar(const GSHdOp &op);
++    void PlaceWipers(EffectPush &glass, float halfWidth) const;
 +
 +    Slot slots[kSlots];
 +    uint32_t slot = 0;
@@ -7131,6 +7146,13 @@ index 0000000..e2d575e
 +    }
 +    // Only in the rain does the game fill the alpha of a scene, for the drops.
 +    wet = wet || (!state.prim.tme && first.anchor == GSHdVertex::Stretch && (state.context.frame.fbmsk & 0xFFFFFFu) == 0xFFFFFFu);
++    if (state.prim.ctxt && state.prim.tme && first.anchor == GSHdVertex::Stretch && first.x == kFrameLeft && first.y == kFrameTop)
++        if (const auto found = cockpits.find(op.texture); found != cockpits.end())
++        {
++            pillar = found->second;
++            if (first.s > 0.5f * first.q) // the frame is drawn the other way round
++                pillar.left = !pillar.left;
++        }
 +    if (sceneDone || state.prim.ctxt)
 +        return;
 +    if (!scene && state.prim.tme && !state.context.zbuf.zmask && first.q != 1.0f)
@@ -7478,14 +7500,7 @@ index 0000000..e2d575e
 +        glass.air[2] = windy;
 +        glass.air[3] = fast;
 +        glass.air[1] = effects.wiperWidth * 0.5f;
-+        for (int i = 0; i < 2; ++i)
-+        {
-+            glass.amount[i * 2] = 320.0f + effects.wipers[i].x;
-+            glass.amount[i * 2 + 1] = effects.wipers[i].y;
-+            glass.quality[i] = effects.wipers[i].length;
-+        }
-+        glass.quality[2] = effects.wiperRest;
-+        glass.quality[3] = effects.wiperEnd;
++        PlaceWipers(glass, 320.0f + target.margin);
 +        glass.mode[3] = effects.wiperPreview ? 1 : 0;
 +        EffectDraw(PassGlass, glassLayer, {&target.color}, glass);
 +        EffectDraw(PassLayer, target.color, {&glassLayer}, glass);
@@ -7496,6 +7511,52 @@ index 0000000..e2d575e
 +    scene = nullptr;
 +    wetBefore = wet;
 +    lights.clear();
++}
++
++// The frame of a cockpit is one picture, 256 pixels square, laid over the whole screen and beyond it. Its glass is
++// transparent, so the pillar is where the alpha rises going outwards from the middle.
++void GSHdVulkanRenderer::Vk::FindPillar(const GSHdOp &op)
++{
++    if (op.width != op.height || op.width < 256u)
++        return;
++    const auto edge = [&](float y, int way)
++    {
++        const uint32_t *row = op.pixels.data() + static_cast<size_t>((y - kFrameTop) / kFrameSize * static_cast<float>(op.height)) * op.width;
++        int x = static_cast<int>(op.width / 2u);
++        while (x >= 0 && x < static_cast<int>(op.width) && (row[x] >> 24) < 0x40u)
++            x += way;
++        return (kFrameLeft + (static_cast<float>(x) + 0.5f) / static_cast<float>(op.width) * kFrameSize - 320.0f) / 320.0f;
++    };
++    const float right = edge(kFoot, 1), left = -edge(kFoot, -1);
++    if (std::min(right, left) < 0.4f || std::min(right, left) > 1.0f) // the driver's pillar is in the picture
++        return;
++    const int way = right <= left ? 1 : -1;
++    cockpits[op.texture] = {std::min(right, left), std::fabs(edge(kHead, way)) - std::min(right, left), way < 0};
++}
++
++// The settings place the wipers for the pillar of a right-hand drive car in a 21:9 picture. Another cockpit moves
++// them by as much as its pillar stands and leans elsewhere, a left-hand drive one mirrors them.
++void GSHdVulkanRenderer::Vk::PlaceWipers(EffectPush &glass, float halfWidth) const
++{
++    constexpr float kHalfWidth = 560.0f, kStandardFoot = 0.8203f, kStandardLean = 0.1125f, kHigh = kFoot - kHead;
++    const bool known = pillar.foot > 0.0f;
++    const float foot = known ? pillar.foot : kStandardFoot, lean = known ? pillar.lean : kStandardLean;
++    const float side = known && pillar.left ? -1.0f : 1.0f;
++    const auto pillarAt = [](float width, float across, float leans, float y) { return width * (across + leans * (kFoot - y) / kHigh); };
++    const float y = effects.wipers[1].y, driver = effects.wipers[1].x + pillarAt(halfWidth, foot, lean, y) - pillarAt(kHalfWidth, kStandardFoot, kStandardLean, y);
++    // At rest the driver's blade reaches to where the other one turns, so on wider glass both its length and the way
++    // between the two grow.
++    const float wider = effects.wipers[1].x > 0.0f ? std::max(1.0f, driver / effects.wipers[1].x) : 1.0f;
++    const float x[2] = {driver + (effects.wipers[0].x - effects.wipers[1].x) * wider, driver};
++    for (int i = 0; i < 2; ++i)
++    {
++        glass.amount[i * 2] = 320.0f + side * x[i];
++        glass.amount[i * 2 + 1] = effects.wipers[i].y;
++        glass.quality[i] = effects.wipers[i].length * (i == 1 ? wider : 1.0f);
++    }
++    const float end = effects.wiperEnd + std::atan2(kHigh, halfWidth * lean) - std::atan2(kHigh, kHalfWidth * kStandardLean);
++    glass.quality[2] = side < 0.0f ? kPi - effects.wiperRest : effects.wiperRest;
++    glass.quality[3] = side < 0.0f ? kPi - end : end;
 +}
 +
 +// Nobody is at home behind every window. Which are dark differs between the four variants, and gs_draw.frag picks one for
@@ -7558,6 +7619,7 @@ index 0000000..e2d575e
 +                    lampHeads[op.texture] = area;
 +            if (!op.lit.empty() && lampHeads.count(op.texture) == 0u)
 +                MakeWindows(op);
++            FindPillar(op);
 +            auto &colours = textureColours[op.texture];
 +            for (uint32_t i = 0; i < kSampleGrid * kSampleGrid; ++i)
 +                colours[i] = op.pixels[static_cast<size_t>((i / kSampleGrid * 2u + 1u) * op.height / (2u * kSampleGrid)) * op.width + (i % kSampleGrid * 2u + 1u) * op.width / (2u * kSampleGrid)];
@@ -7571,6 +7633,7 @@ index 0000000..e2d575e
 +                Retire(found->second);
 +                textures.erase(found);
 +                textureColours.erase(op.texture);
++                cockpits.erase(op.texture);
 +                lampHeads.erase(op.texture);
 +            }
 +            for (auto *all : {&litWindows, &darkWindows})

@@ -65,6 +65,7 @@ namespace td3
         float m_rough = 0, m_roughTarget = 0, m_engineAmp = 0, m_engineHz = 30, m_limiter = 0, m_brakeAmp = 0, m_spin = 0;
         double m_phEngine = 0, m_phRough = 0, m_phLimit = 0, m_phBrake = 0, m_phSpin = 0;
         float m_wallTime = 0;
+        bool m_wallHit = false; // die letzte Berührung war eine Wand
         Jolt m_jolts[6];
         int m_nextJolt = 0;
         float m_damper = 0, m_vibration = 0;

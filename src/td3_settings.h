@@ -118,9 +118,10 @@ namespace td3
         // Die beiden Wischer (0 der linke, von dem man nur das Ende sieht; 1 der des Fahrers, mit dem Drehpunkt rechts neben dem Lenkrad): Drehpunkt in Originalpixeln (x ab der Bildmitte, y ab oben) und Länge;
         // Ruhelage und Umkehrpunkt in Grad gegen den Uhrzeigersinn ab "zeigt nach rechts"; Breite des Gummis.
         // Vorgabe nach einem Rechtslenker (Fotos des Nutzers): beide liegen in Ruhe flach nach links und schwenken weit
-        // nach rechts, bis sie schräg zur Säule des Fahrers zeigen.
-        int wiperX[2] = {-230, 170}, wiperY[2] = {390, 390}, wiperLength[2] = {420, 420};
-        int wiperRest = 181, wiperEnd = 48, wiperWidth = 16;
+        // nach rechts, bis der des Fahrers dicht neben seiner Säule und gleichlaufend mit ihr steht. In Ruhe reicht er bis zum Drehpunkt des anderen. Die Werte gelten für
+        // die Pkw mit Lenkrad rechts in 21:9; für andere Cockpits und Bildformate rechnet der Renderer sie um (PlaceWipers).
+        int wiperX[2] = {-130, 370}, wiperY[2] = {390, 390}, wiperLength[2] = {420, 500};
+        int wiperRest = 181, wiperEnd = 67, wiperWidth = 16;
         bool wiperPreview = false; // nur im Menü: beide Endlagen zugleich zeigen (wird nicht gespeichert)
         // Der Detailgrad passt sich dem Rechner an: das Spiel misst einmal in einem Rennen (td3_host.cpp, measureDetail) und
         // merkt sich, für welche Grafikkarte. Eine vorhandene Datei ohne den Eintrag behält ihre Werte.

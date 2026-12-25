@@ -331,7 +331,7 @@ namespace td3
                 place("Right wiper: length", s.wiperLength[1], 100, 900);
                 place("Resting angle", s.wiperRest, -30, 210);
                 place("Turning angle", s.wiperEnd, -30, 210);
-                help("In degrees: 0 points right, 90 up, 180 left. Left / right counts from the middle of the picture, height from its top, in the game's 640 x 480 pixels.");
+                help("In degrees: 0 points right, 90 up, 180 left. Left / right counts from the middle of the picture, height from its top, in the game's 640 x 480 pixels. The values are for a right-hand drive car in a 21:9 picture; other cockpits and picture shapes follow from them by themselves, and in a left-hand drive car everything is mirrored.");
                 place("Width", s.wiperWidth, 2, 80);
                 if (ImGui::Button("Reset wipers"))
                 {

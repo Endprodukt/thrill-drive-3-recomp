@@ -146,7 +146,16 @@ namespace td3
                     strength = m_c.contact; // ein anderes Fahrzeug
                 else if ((t.contact & 3) && !(t.contact & 8) && !sudden)
                     strength = m_c.wall;
-                const float kick = side * hit * strength * (((t.contact & 8) || sudden) ? 1.0f : kLevel); // ein Streifen schlägt leichter
+                float kick = side * hit * strength * (((t.contact & 8) || sudden) ? 1.0f : kLevel); // ein Streifen schlägt leichter
+                bool heavy = hit >= 0.7f;
+                // An der Wand kostet fast jede Berührung 3 bis 8 km/h, und das Spiel meldet dabei auch ohne Tempoverlust
+                // harte Stöße: dort zählt allein, wie viel Tempo wirklich verloren geht, bei 20 km/h die ganze Kraft.
+                if (wall || (m_wallHit && m_wallTime > 0 && !(t.contact & 4)))
+                {
+                    const float impact = std::clamp((loss - 4.0f) / 16.0f, 0.0f, 1.0f);
+                    kick = side * m_c.wall * (0.2f + 0.65f * impact);
+                    heavy = impact > 0.5f;
+                }
                 // Das Lenkrad schlägt einmal zur Seite des Aufpralls, einmal zurück und nach einem harten Stoß noch einmal
                 // schwächer hin; dann ist Ruhe. Ein Unfall bremst über viele Schritte, und jeder meldet sich: der laufende
                 // Schlag wird davon höchstens stärker, nicht länger, und beginnt nicht von vorn.
@@ -154,16 +163,18 @@ namespace td3
                 {
                     m_kick = kick;
                     m_kickTime = 0;
-                    m_kickLength = (hit >= 0.7f ? 3.0f : 2.0f) * kSwing;
+                    m_kickLength = (heavy ? 3.0f : 2.0f) * kSwing;
                 }
                 else if (kickLeft() > 0)
                 {
                     m_kick = (m_kick < 0 ? -1.0f : 1.0f) * std::max(std::fabs(m_kick), std::fabs(kick));
-                    if (hit >= 0.7f)
+                    if (heavy)
                         m_kickLength = 3.0f * kSwing; // aus dem Streifen wurde ein harter Stoß
                 }
             }
             // an der Wand oder einem Auto entlang: hält das Lenkrad weg davon und schabt
+            if (t.contact & 7)
+                m_wallHit = !(t.contact & 4);
             m_wallTime = (t.contact & 7) ? 0.3f : std::max(0.0f, m_wallTime - dt);
             m_holdTarget = m_wallTime > 0 ? clamp1(ar * 0.4f) * 0.6f * ((t.contact & 4) ? m_c.contact : m_c.wall) : 0.0f;
             m_contact = t.contact;
