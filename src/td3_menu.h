@@ -35,6 +35,8 @@ namespace td3
         std::string configPath; // die config.xml des Spiels: Speichern trägt die Optionen des Testmenüs auch dort ein
         std::string networkPath; // network.xml: Speichern trägt die NETWORK ID dort ein
         bool inGame = false;
+        std::string texturesInfo;    // im Spiel: was Export und Texturpacks gerade tun (td3_textures.h)
+        bool rescanTextures = false; // im Spiel gedrückt: textures/replace neu einlesen
         Page page = Home;
         bool dirty = false;
         bool busy = false; // offene Auswahlliste oder Eingabefeld, zu dem die Zurück-Taste gehört
@@ -45,6 +47,7 @@ namespace td3
         std::function<void()> roomPage; // der Launcher: Räume für Spieler anderswo (Network / Link)
         ControlsPage controls;
         bool startedHighResolution = true; // im Spiel: der Renderer, der gerade läuft
+        bool startedVulkan = false;
 
         // Was gewählt wurde; der Aufrufer setzt es zurück.
         bool play = false, quit = false, resume = false;

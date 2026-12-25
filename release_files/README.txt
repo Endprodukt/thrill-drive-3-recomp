@@ -9,6 +9,14 @@ The game itself - graphics, sound, tracks, program files - is NOT part of this p
 
 What you need
   * Windows 10 or 11 (64 bit), a processor with AVX2 (about 2013 or newer), a graphics card with OpenGL 3.3.
+    The Vulkan renderer (Video, Renderer) needs Vulkan 1.3; without it the game uses OpenGL.
+    It adds light, glow, soft shadows, reflections and rain that bends the light
+    and speed blur at the sides. Seen from inside the car, drops gather on the
+    windscreen and two wipers clear them. Where the game has fog, mist lies over
+    the ground; a bright sky glares a little and throws rays.
+    Your car throws sparks where it scrapes or crashes. Video, Detail picks Low, Medium, High or Ultra,
+    or lets the game measure once what this computer can do; under Advanced
+    every effect can be set by itself or turned off.
   * An NTFS drive with about 2 GB free for the first start; afterwards the game takes about 1 GB.
   * Your own copy of the game, as these files:
 
@@ -106,8 +114,35 @@ Picture and language
   threads); the graphics card carries the internal resolution. Lower it under Video > Internal resolution (1x is the
   console's picture, 2x to 3x is sharp at 1080p), or pick the "Original" preset.
 
+HD textures: texture packs and texture export
+  Needs the high resolution renderer (Video; it is the default).
+  Using a pack: put it into the folder textures\replace beside the programs, as it is - a ZIP file, a folder, or
+    loose pictures. Launcher > Video > "Use texture packs" is on by default. While the game runs: pause menu > Video >
+    "Read the packs again".
+  Exporting everything at once: Launcher > Video > "Export all textures now". About a minute later textures\dump
+    holds all textures of the game data (about 1800 pictures, 500 MB with the videos); files.txt says which game
+    file each one comes from. The game must have been started once before.
+  Exporting while playing (for the few pictures the game makes itself, like the navigation arrows): Video >
+    "Export textures while playing", then play. Every texture the game draws is written once to
+    textures\dump as tex_<number>.png (pictures.txt lists them with their sizes). Drive every course and car you want
+    to cover, then turn the export off again. Frames of videos are left out; a texture is written two seconds after
+    it first appeared, so keep the game open a moment before you quit.
+  Making a pack: enlarge or repaint the exported pictures and keep their names. Any size works (2x, 4x, ...); keep
+    the proportions and the transparency (alpha) of the original. PNG and WebP are read. WebP makes a pack much
+    smaller at nearly the same quality and keeps transparency: tools/texpack.py from the repository turns a folder
+    of PNGs into a ZIP of WebP pictures (python tools/texpack.py <folder> <pack.zip>, --lossless for no loss at all).
+    A pack can also hold BC7 pictures (tex_<number>.dds), the format graphics cards read directly: they take a
+    quarter of the graphics memory and load without unpacking, but the pack is several times larger.
+    tools/texbc7.py turns a pack or a folder into one (python tools/texbc7.py <pack.zip or folder> <new.zip>).
+  Videos: the game's films (opening, course films) are sequences of 256x256 textures, one per frame. The export
+    puts them into textures\dump\video\<film>, with frames.txt for their order. From the repository: "td3_assets.py frames" turns one into a numbered picture
+    sequence for a video upscaler, "td3_assets.py unframes" turns the result back into a pack folder.
+  A picture belongs to exactly the texture it was exported from. The same picture with other colours (another
+    palette) is another texture with its own file.
+
 Folders
   roms                 your own files of the game
+  textures\replace     texture packs; textures\dump: exported textures
   data\launcher        the launcher's background and setup.pak (PCSX2 for the first start, one file)
   data\game            the unpacked game data
   data\elf             program files; run.log holds the messages of the last start

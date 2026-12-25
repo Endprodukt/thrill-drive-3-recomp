@@ -290,6 +290,50 @@
       }
     },
     {
+      "id": "texpacks",
+      "label": "Texture Packs",
+      "group": "Video",
+      "choices": [
+        {
+          "label": "On",
+          "set": {
+            "video/texture_packs": "1"
+          }
+        },
+        {
+          "label": "Off",
+          "set": {
+            "video/texture_packs": "0"
+          }
+        }
+      ],
+      "defaults": {
+        "video/texture_packs": "1"
+      }
+    },
+    {
+      "id": "texexport",
+      "label": "Export Textures",
+      "group": "Video",
+      "choices": [
+        {
+          "label": "On",
+          "set": {
+            "video/export_textures": "1"
+          }
+        },
+        {
+          "label": "Off",
+          "set": {
+            "video/export_textures": "0"
+          }
+        }
+      ],
+      "defaults": {
+        "video/export_textures": "0"
+      }
+    },
+    {
       "id": "sound",
       "label": "Sound",
       "group": "Audio",
@@ -492,6 +536,11 @@
       {
         "path": "{install}"
       }
+    ],
+    "mods": [
+      {
+        "path": "{install}/textures"
+      }
     ]
   },
   "system": {
@@ -523,6 +572,12 @@
       "label": "Open Network Log Folder",
       "help": "network.log beside the programs: every step of a room and of linked play.",
       "open": "network"
+    },
+    {
+      "id": "textures",
+      "label": "Open Textures Folder",
+      "help": "textures\\replace takes texture packs (PNG or WebP pictures, loose or in ZIP files); textures\\dump holds exported textures.",
+      "open": "mods"
     }
   ]
 }

@@ -1,6 +1,7 @@
 // Aufbau, Farben und Bedienelemente wie im MidV Recomp Launcher.
 #include "td3_menu.h"
 #include "td3_link.h"
+#include "td3_texdump.h"
 #include "td3_outputs.h"
 #include "td3_room.h"
 
@@ -93,16 +94,21 @@ namespace td3
             ImGui::TextUnformatted("F11 or Alt+Enter switches between fullscreen and window.");
         }
 
+        bool choiceButton(const char *name, bool active, float width, float scale)
+        {
+            if (active)
+                ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive));
+            const bool pressed = ImGui::Button(name, ImVec2(width, 34 * scale));
+            if (active)
+                ImGui::PopStyleColor();
+            return pressed;
+        }
+
         void presetButton(Menu &m, const char *name, Settings::Preset preset, float scale)
         {
             // (das Preset, dem die Einstellungen gerade entsprechen, ist markiert)
-            const bool active = m.settings.isPreset(preset);
-            if (active)
-                ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive));
-            if (ImGui::Button(name, ImVec2(180 * scale, 34 * scale)))
+            if (choiceButton(name, m.settings.isPreset(preset), 180 * scale, scale))
                 m.settings.applyPreset(preset), m.dirty = true;
-            if (active)
-                ImGui::PopStyleColor();
         }
 
         void windowSection(Menu &m)
@@ -169,14 +175,47 @@ namespace td3
                  "Modern: the picture as wide as the screen, four times the resolution, the HUD at the screen's edges. "
                  "Window, monitor and VSync are left alone.");
 
+            ImGui::SeparatorText("Detail");
+            const Settings::Detail detail = s.detail();
+            {
+                static const char *const names[] = {"Low", "Medium", "High", "Ultra"};
+                for (int i = 0; i < Settings::DetailCount; ++i)
+                {
+                    if (i)
+                        ImGui::SameLine();
+                    if (choiceButton(names[i], i == detail, 130 * scale, scale))
+                        s.applyDetail(static_cast<Settings::Detail>(i)), m.dirty = true;
+                }
+                help("How much work the graphics card gets: the internal resolution, texture filtering, light, shadows and reflections "
+                     "and their quality. Low suits graphics built into the processor, Ultra a strong graphics card. Every one of these can "
+                     "also be set by itself further down; then no detail is marked.");
+                const bool vulkan = m.inGame ? m.startedHighResolution && m.startedVulkan : s.highResolution && s.vulkan;
+                ImGui::BeginDisabled(!vulkan);
+                if (edited(m, ImGui::Checkbox("Choose for this computer", &s.autoDetail)) && s.autoDetail)
+                    s.measuredCard.clear();
+                help("The game measures in the next race what the computer can do and picks the highest detail that leaves enough "
+                     "reserve for 60 pictures a second. It takes a second or two and happens once per graphics card. Changing the detail "
+                     "yourself turns this off. Needs the Vulkan renderer.");
+                if (s.autoDetail && vulkan)
+                {
+                    ImGui::SameLine();
+                    if (s.measuredCard.empty())
+                        ImGui::TextDisabled("measures in the next race");
+                    else if (ImGui::Button("Measure again"))
+                        s.measuredCard.clear(), m.dirty = true;
+                }
+                ImGui::EndDisabled();
+            }
+
             ImGui::SeparatorText("Renderer");
-            static const char *const renderers[] = {"OpenGL (high resolution)", "CPU (software rasterizer)"};
-            int renderer = s.highResolution ? 0 : 1;
+            static const char *const renderers[] = {"OpenGL (high resolution)", "Vulkan (high resolution)", "CPU (software rasterizer)"};
+            int renderer = !s.highResolution ? 2 : s.vulkan ? 1 : 0;
             if (combo(m, "Renderer", renderer, renderers))
-                s.highResolution = renderer == 0;
-            help("OpenGL draws on the graphics card at the internal resolution below. The CPU renderer is the reference, always "
+                s.highResolution = renderer != 2, s.vulkan = renderer == 1;
+            help("OpenGL and Vulkan draw the same picture on the graphics card at the internal resolution below. Vulkan needs a card and "
+                 "driver with Vulkan 1.3; without them the game uses OpenGL. The CPU renderer is the reference, always "
                  "640x480 in 4:3. Takes effect at the next start of the game.");
-            if (m.inGame && s.highResolution != m.startedHighResolution)
+            if (m.inGame && (s.highResolution != m.startedHighResolution || (s.highResolution && s.vulkan != m.startedVulkan)))
                 ImGui::TextColored(kWarning, "The renderer changes at the next start.");
 
             windowSection(m);
@@ -216,9 +255,139 @@ namespace td3
             help("Anisotropic filtering keeps the road and walls sharp in the distance and calm in motion.");
             ImGui::EndDisabled();
 
+            ImGui::SeparatorText("Advanced: light and effects (Vulkan)");
+            ImGui::BeginDisabled(!(gpu && (m.inGame ? m.startedVulkan : s.vulkan)));
+            const auto strength = [&](const char *name, int &value, const char *text)
+            {
+                ImGui::SetNextItemWidth(300 * scale);
+                edited(m, ImGui::SliderInt(name, &value, 0, 200, value == 0 ? "Off" : "%d%%", ImGuiSliderFlags_AlwaysClamp));
+                help(text);
+            };
+            strength("Light", s.light, "Lamps, brake lights, sparks and bright surfaces light the road, walls and cars around them.");
+            strength("Soft shadows", s.shadows, "Darkens where little light gets in: under cars, along kerbs and walls, in corners.");
+            strength("Reflections", s.reflections, "The road mirrors lights, cars and buildings: strongly when it rains, a little when it is dry.");
+            strength("Colour", s.colour, "More contrast and stronger colours.");
+            edited(m, ImGui::Checkbox("Smooth edges", &s.smoothEdges));
+            help("Smooths the steps along edges. Little to see where the internal resolution is far above the window's.");
+            static const char *const levels[] = {"Off", "Low", "Medium", "High"};
+            const auto quality = [&](const char *name, int &value, const char *text)
+            {
+                static const char *const qualities[] = {"Low", "Medium", "High"};
+                int index = value - 1;
+                ImGui::SetNextItemWidth(300 * scale);
+                if (combo(m, name, index, qualities))
+                    value = index + 1;
+                help(text);
+            };
+            quality("Shadow and light quality", s.shadowQuality, "How finely soft shadows and the light of bright surfaces are worked out. Low is grainier and faster.");
+            quality("Reflection quality", s.reflectionQuality, "How precisely the road's reflections follow what they mirror. Low is faster and coarser at the edges of things.");
+            ImGui::SetNextItemWidth(300 * scale);
+            combo(m, "Rain drops", s.rain, levels);
+            help("Falling drops in front of a rainy scene that bend the picture behind them and catch the light. The game's own streaks of rain stay.");
+            ImGui::SetNextItemWidth(300 * scale);
+            combo(m, "Drops on the windscreen", s.windscreen, levels);
+            help("Seen from inside the car in the rain: drops gather on the glass, show the road upside down and run up the screen at speed. They replace the game's dark spots.");
+            ImGui::SetNextItemWidth(300 * scale);
+            combo(m, "Mist", s.fog, levels);
+            help("Where the game has fog: mist that lies thicker over the ground and drifts in patches, with the lamps and your headlights shining into it.");
+            ImGui::SetNextItemWidth(300 * scale);
+            combo(m, "Sun", s.sun, levels);
+            help("A bright sky glares past the edges of houses and trees and sends rays through them. At dawn and dusk the low sun warms what it reaches and glints on the road, and a thin mist takes the colour of the sky. Needs Glow; the warm light needs Light.");
+            ImGui::SetNextItemWidth(300 * scale);
+            combo(m, "Sparks and debris", s.debris, levels);
+            help("Your car throws sparks where it scrapes along a wall or another car. A crash adds a burst of sparks, splinters of glass and, when it is a hard one, smoke.");
+            static const char *const wipers[] = {"Off", "Slow", "Fast"};
+            ImGui::SetNextItemWidth(300 * scale);
+            combo(m, "Wipers", s.wiper, wipers);
+            help("Two blades sweep the drops off the windscreen. Without them the glass stays wet and blurred.");
+            if (s.wiper && ImGui::TreeNode("Wiper position and size"))
+            {
+                ImGui::Checkbox("Show both end positions", &s.wiperPreview);
+                help("Draws the blades where they rest and where they turn back, so they can be placed while the game is paused. In the rain, seen from inside the car.");
+                const auto place = [&](const char *name, int &value, int low, int high)
+                {
+                    ImGui::SetNextItemWidth(300 * scale);
+                    edited(m, ImGui::SliderInt(name, &value, low, high, "%d", ImGuiSliderFlags_AlwaysClamp));
+                };
+                place("Left wiper: left / right", s.wiperX[0], -700, 700);
+                place("Left wiper: height", s.wiperY[0], 200, 520);
+                place("Left wiper: length", s.wiperLength[0], 100, 900);
+                place("Right wiper: left / right", s.wiperX[1], -700, 700);
+                place("Right wiper: height", s.wiperY[1], 200, 520);
+                place("Right wiper: length", s.wiperLength[1], 100, 900);
+                place("Resting angle", s.wiperRest, -30, 210);
+                place("Turning angle", s.wiperEnd, -30, 210);
+                help("In degrees: 0 points right, 90 up, 180 left. Left / right counts from the middle of the picture, height from its top, in the game's 640 x 480 pixels.");
+                place("Width", s.wiperWidth, 2, 80);
+                if (ImGui::Button("Reset wipers"))
+                {
+                    const Settings fresh;
+                    std::copy(fresh.wiperX, fresh.wiperX + 2, s.wiperX), std::copy(fresh.wiperY, fresh.wiperY + 2, s.wiperY), std::copy(fresh.wiperLength, fresh.wiperLength + 2, s.wiperLength);
+                    s.wiperRest = fresh.wiperRest, s.wiperEnd = fresh.wiperEnd, s.wiperWidth = fresh.wiperWidth, m.dirty = true;
+                }
+                ImGui::TreePop();
+            }
+            else
+                s.wiperPreview = false;
+            static constexpr int kBloom[] = {0, 50, 100, 170};
+            int bloom = 0;
+            for (int i = 1; i < 4; ++i)
+                if (std::abs(s.glow - kBloom[i]) < std::abs(s.glow - kBloom[bloom]))
+                    bloom = i;
+            ImGui::SetNextItemWidth(300 * scale);
+            if (combo(m, "Bloom", bloom, levels))
+                s.glow = kBloom[bloom];
+            help("Lamps, signs and very bright places shine beyond their edges.");
+            ImGui::SetNextItemWidth(300 * scale);
+            combo(m, "Speed blur", s.speedBlur, levels);
+            help("The faster you drive, the more the sides of the picture run into streaks. The road ahead and your own car stay sharp.");
+            ImGui::EndDisabled();
+
+            ImGui::SeparatorText("Textures");
+            ImGui::BeginDisabled(!gpu);
+            edited(m, ImGui::Checkbox("Use texture packs", &s.texturePacks));
+            help("Pictures in the folder textures\\replace (beside the programs) are drawn in place of the game's textures: PNG files "
+                 "named like the exported ones, of any size, loose, in subfolders or inside ZIP files. Put a pack there as it is.");
+            edited(m, ImGui::Checkbox("Export textures while playing", &s.exportTextures));
+            help("Writes every texture the game draws to textures\\dump as tex_<number>.png, each once; pictures.txt lists them. "
+                 "Drive through what you want to export, then turn this off again. Videos are left out.");
+            {
+                const TextureDumpState dump = textureDumpState();
+                ImGui::BeginDisabled(dump.running);
+                if (ImGui::Button("Export all textures now"))
+                    textureDumpStart();
+                ImGui::EndDisabled();
+                help("Writes all textures of the game data to textures\\dump at once, without playing, under the same names. files.txt "
+                     "there says which game file each one comes from. The game's videos are sequences of textures and go to "
+                     "textures\\dump\\video. Takes about a minute and 400 MB.");
+                if (dump.running)
+                {
+                    ImGui::SameLine();
+                    ImGui::TextDisabled("%d textures ...", dump.textures);
+                }
+                else if (dump.finished)
+                {
+                    ImGui::TextDisabled("%s", dump.message.c_str());
+                }
+            }
+            if (m.inGame && gpu)
+            {
+                if (s.texturePacks)
+                {
+                    if (ImGui::Button("Read the packs again"))
+                        m.rescanTextures = true;
+                    help("After you have put a pack into textures\\replace or changed a picture while the game runs.");
+                }
+                if (!m.texturesInfo.empty())
+                    ImGui::TextDisabled("%s", m.texturesInfo.c_str());
+            }
+            ImGui::EndDisabled();
+
             ImGui::SeparatorText("Frame pacing");
             edited(m, ImGui::Checkbox("VSync", &s.vsync));
             help("Pictures change at the display's refresh only, without tearing. The game always runs at its own 60 pictures a second.");
+            if (s.detail() != detail)
+                s.autoDetail = false; // chosen by hand
         }
 
         void pageAudio(Menu &m, float scale)

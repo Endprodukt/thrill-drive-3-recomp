@@ -725,7 +725,7 @@ void Controls::fx_thread_start()
 			else shake = std::max(0.0f, shake - dt / kShakeFade);
 			if (!force.live) torque = shake = 0;
 			phase = std::fmod(phase + dt / period, 1.0f);
-			float out = torque + shake * std::sin(phase * 6.2831853f);
+			float out = torque + shake * std::sin(phase * 6.2831853f), crash = 0;
 			float damper = force.live ? float(force.damping) * kDamping : 0.0f;
 			const float steerNow = steer;
 			{
@@ -735,6 +735,7 @@ void Controls::fx_thread_start()
 				if (m_fx->use_model && m_fx->model.active())
 				{
 					out = m_fx->model.step(dt);
+					crash = m_fx->model.crash();
 					damper = m_fx->model.damper();
 					moves = g_soundMoves.load(std::memory_order_relaxed);   // (the race's sounds are no menu clicks)
 					confirms = g_soundConfirms.load(std::memory_order_relaxed);
@@ -760,7 +761,9 @@ void Controls::fx_thread_start()
 			if (m_hub.ffb_active())
 			{
 				m_hub.ffb_set_damper(damper * std::min(1.0f, strength));
-				m_hub.ffb_set(std::clamp(out * direction * strength, -1.0f, 1.0f));
+				// (a crash shakes hard whatever the overall strength: at 40 % it still comes at 88 %)
+				const float hard = strength > 0 ? 0.8f + 0.2f * std::min(1.0f, strength) : 0.0f;
+				m_hub.ffb_set(std::clamp((out * strength + crash * hard) * direction, -1.0f, 1.0f));
 			}
 			Sleep(4);
 		}

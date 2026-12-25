@@ -95,6 +95,7 @@ namespace td3
 
         // [video]
         bool highResolution = true; // false: Software-Rasterizer in der Originalauflösung
+        bool vulkan = false;        // hochauflösend mit Vulkan statt OpenGL
         PS2WindowMode windowMode = PS2WindowMode::Fullscreen;
         int windowWidth = 1280, windowHeight = 720;
         int monitor = 0;
@@ -103,9 +104,33 @@ namespace td3
         Aspect aspect = Aspect::Screen;
         HudPlacement hud = HudPlacement::Edges;
         int anisotropy = 16;
+        // Licht- und Bildeffekte des Vulkan-Renderers in Prozent, 0 = aus (GSHdSettings::Effects)
+        int light = 100, glow = 100, shadows = 100, reflections = 100, colour = 50;
+        bool smoothEdges = true;
+        int speedBlur = 2; // Schlieren zu den Rändern nach Tempo: 0 aus, 1 wenig, 2 mittel, 3 viel
+        int shadowQuality = 2, reflectionQuality = 2; // 1 niedrig, 2 mittel, 3 hoch
+        int rain = 2;      // fallende Tropfen im Regen: 0 aus, 1 wenig, 2 mittel, 3 viel
+        int fog = 2;        // Bodennebel, wo das Spiel Nebel hat: ebenso
+        int sun = 2;        // Blendung des hellen Himmels, Strahlen und warmes Licht der tiefen Sonne: ebenso
+        int debris = 2;     // Funken, Splitter und Rauch beim Aufprall und beim Schleifen: ebenso
+        int windscreen = 2; // Tropfen auf der Windschutzscheibe im Regen, aus dem Auto gesehen: ebenso
+        int wiper = 2;      // Scheibenwischer dazu: 0 aus, 1 langsam, 2 schnell
+        // Die beiden Wischer (0 der linke, von dem man nur das Ende sieht; 1 der des Fahrers, mit dem Drehpunkt rechts neben dem Lenkrad): Drehpunkt in Originalpixeln (x ab der Bildmitte, y ab oben) und Länge;
+        // Ruhelage und Umkehrpunkt in Grad gegen den Uhrzeigersinn ab "zeigt nach rechts"; Breite des Gummis.
+        // Vorgabe nach einem Rechtslenker (Fotos des Nutzers): beide liegen in Ruhe flach nach links und schwenken weit
+        // nach rechts, bis sie schräg zur Säule des Fahrers zeigen.
+        int wiperX[2] = {-230, 170}, wiperY[2] = {390, 390}, wiperLength[2] = {420, 420};
+        int wiperRest = 181, wiperEnd = 48, wiperWidth = 16;
+        bool wiperPreview = false; // nur im Menü: beide Endlagen zugleich zeigen (wird nicht gespeichert)
+        // Der Detailgrad passt sich dem Rechner an: das Spiel misst einmal in einem Rennen (td3_host.cpp, measureDetail) und
+        // merkt sich, für welche Grafikkarte. Eine vorhandene Datei ohne den Eintrag behält ihre Werte.
+        bool autoDetail = true;
+        std::string measuredCard;
         bool integerScale = false;
         bool smoothOutput = true;
         bool hideMouse = true;
+        bool texturePacks = true;    // Bilder aus textures/replace statt der Texturen des Spiels (td3_textures.h)
+        bool exportTextures = false; // jede gezeichnete Textur nach textures/dump
         bool vsync = true;
         // [audio]
         bool sound = true;
@@ -143,6 +168,19 @@ namespace td3
             Original,
             Modern,
         };
+        enum Detail
+        {
+            Custom = -1,
+            Low,
+            Medium,
+            High,
+            Ultra,
+            DetailCount,
+        };
+        // Auflösung, Filterung und die Effekte, die Leistung kosten, mit ihrer Qualität. Wie stark ein Effekt ist, bleibt,
+        // wenn er schon an ist.
+        void applyDetail(Detail detail);
+        Detail detail() const;
         void applyPreset(Preset preset);
         bool isPreset(Preset preset) const;
 

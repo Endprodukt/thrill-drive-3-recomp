@@ -26,13 +26,15 @@ namespace td3
         void configure(const FfbTelemetryConfig &c) { m_c = c; }
         // jedes Bild: der Zustand, die Zeit (Sekunden), die Lenkradstellung
         void frame(const Telemetry &t, double now, float steer);
-        // dt Sekunden weiter; die Kraft -1..1
+        // dt Sekunden weiter; die Kraft -1..1, ohne das Schütteln nach einem Unfall
         float step(float dt);
+        // dieses Schütteln, -1..1: das Lenkrad gibt es kräftiger aus als den Rest, auch bei kleiner Gesamtstärke
+        float crash() const { return m_crash; }
         // 0..1 Dämpfung für den Dämpfereffekt des Lenkrads
         float damper() const { return m_damper; }
         // 0..1 die Stärke der Vibration (für Pads)
         float vibration() const { return m_vibration; }
-        bool active() const { return m_valid; }
+        bool active() const { return m_valid || kickLeft() > 0; } // ein Unfall schüttelt zu Ende, auch wenn das Rennen damit endet
         // die Stärke der Klicks bei Menütönen außerhalb eines Rennens (0..4)
         float clicks() const { return m_c.notches * m_c.master; }
 
@@ -43,17 +45,22 @@ namespace td3
         };
         void jolt(float amp, float hz, float decay);
         float noise();
+        // 1, solange das Lenkrad nach einem Stoß noch hin und her schlägt
+        float kickLeft() const { return m_kickTime < m_kickLength ? 1.0f : 0.0f; }
 
         FfbTelemetryConfig m_c;
         bool m_valid = false, m_havePrev = false;
         float m_steer = 0;
         // der letzte Physikschritt des Spiels (30 je Sekunde; dazwischen stehen die Werte)
         double m_stepTime = 0;
-        float m_pos[3]{}, m_vel[2]{}, m_prevSpeed = 0, m_heading = 0, m_susp = 0;
+        float m_pos[3]{}, m_vel[2]{}, m_prevSpeed = 0, m_heading = 0, m_susp = 0, m_dsusp = 0;
         int m_gear = 0, m_contact = 0;
         // was step() glättet oder ausklingen lässt
         float m_speedN = 0, m_slipTarget = 0, m_slip = 0, m_latTarget = 0, m_lat = 0, m_light = 0, m_lightTarget = 0;
-        float m_kick = 0, m_kickDecay = 10, m_hold = 0, m_holdTarget = 0, m_shift = 0, m_shiftSign = 1;
+        float m_crash = 0;
+        float m_since = 0; // Sekunden, seit das Auto gefunden ist
+        double m_lostAt = -1, m_quietUntil = 0; // seit wann es fehlt (-1: es ist da); bis wann nach einem Sprung kein Stoß zählt
+        float m_kick = 0, m_kickTime = 1, m_kickLength = 0, m_hold = 0, m_holdTarget = 0, m_shift = 0, m_shiftSign = 1;
         float m_revs = 0, m_revPush = 0, m_revPushTarget = 0;
         float m_rough = 0, m_roughTarget = 0, m_engineAmp = 0, m_engineHz = 30, m_limiter = 0, m_brakeAmp = 0, m_spin = 0;
         double m_phEngine = 0, m_phRough = 0, m_phLimit = 0, m_phBrake = 0, m_phSpin = 0;

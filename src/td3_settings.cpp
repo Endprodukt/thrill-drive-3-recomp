@@ -19,6 +19,8 @@ namespace td3
 {
     namespace
     {
+        constexpr const char *kLevels[] = {"off", "low", "medium", "high"};
+        constexpr const char *kWipers[] = {"off", "slow", "fast"};
         constexpr const char *kWindowModes[] = {"window", "borderless", "fullscreen"};
         constexpr const char *kAspects[] = {"4:3", "16:9", "21:9", "screen", "stretch"};
         constexpr const char *kLanguages[] = {"japanese", "english"};
@@ -121,6 +123,21 @@ namespace td3
             field(s.aspect, modern ? Aspect::Screen : Aspect::Native43);
             field(s.hud, modern ? HudPlacement::Edges : HudPlacement::Centre);
             field(s.anisotropy, modern ? 16 : 1);
+            field(s.light, modern ? 100 : 0);
+            field(s.glow, modern ? 100 : 0);
+            field(s.shadows, modern ? 100 : 0);
+            field(s.reflections, modern ? 100 : 0);
+            field(s.colour, modern ? 50 : 0);
+            field(s.smoothEdges, modern);
+            field(s.speedBlur, modern ? 2 : 0);
+            field(s.shadowQuality, 2);
+            field(s.reflectionQuality, 2);
+            field(s.rain, modern ? 2 : 0);
+            field(s.windscreen, modern ? 2 : 0);
+            field(s.wiper, modern ? 2 : 0);
+            field(s.fog, modern ? 2 : 0);
+            field(s.sun, modern ? 2 : 0);
+            field(s.debris, modern ? 2 : 0);
         }
     }
 
@@ -158,6 +175,45 @@ namespace td3
         }
     }
 
+    namespace
+    {
+        struct DetailLevel
+        {
+            int internalScale, anisotropy;
+            bool light, reflections;
+            int shadowQuality, reflectionQuality;
+        };
+        constexpr DetailLevel kDetails[Settings::DetailCount] = {
+            {2, 4, false, false, 1, 1}, {3, 16, true, true, 1, 1}, {4, 16, true, true, 2, 2}, {6, 16, true, true, 3, 3}};
+    }
+
+    void Settings::applyDetail(Detail detail)
+    {
+        const DetailLevel &level = kDetails[detail];
+        const auto set = [](int &strength, bool on) { strength = !on ? 0 : strength ? strength : 100; };
+        internalScale = level.internalScale;
+        anisotropy = level.anisotropy;
+        set(light, level.light);
+        set(shadows, level.light);
+        set(reflections, level.reflections);
+        shadowQuality = level.shadowQuality;
+        reflectionQuality = level.reflectionQuality;
+        smoothEdges = true;
+    }
+
+    Settings::Detail Settings::detail() const
+    {
+        for (int i = 0; i < DetailCount; ++i)
+        {
+            const DetailLevel &level = kDetails[i];
+            if (internalScale == level.internalScale && anisotropy == level.anisotropy && (light > 0) == level.light &&
+                (shadows > 0) == level.light && (reflections > 0) == level.reflections && shadowQuality == level.shadowQuality &&
+                reflectionQuality == level.reflectionQuality && smoothEdges)
+                return static_cast<Detail>(i);
+        }
+        return Custom;
+    }
+
     void Settings::applyPreset(Preset preset)
     {
         presetFields(*this, preset, [](auto &f, auto value) { f = value; });
@@ -176,9 +232,10 @@ namespace td3
         std::ifstream in(path);
         if (!in)
             return false;
+        autoDetail = false;
         using Text = const std::string &;
         std::map<std::string, std::function<void(Text)>> fields = {
-            {"video.renderer", [&](Text v) { highResolution = v != "software"; }},
+            {"video.renderer", [&](Text v) { highResolution = v != "software"; vulkan = v == "vulkan"; }},
             {"video.window_mode", [&](Text v) { readEnum(v, kWindowModes, windowMode); }},
             {"video.window_width", [&](Text v) { readInt(v, 320, 16384, windowWidth); }},
             {"video.window_height", [&](Text v) { readInt(v, 240, 16384, windowHeight); }},
@@ -188,9 +245,37 @@ namespace td3
             {"video.aspect", [&](Text v) { readEnum(v, kAspects, aspect); }},
             {"video.hud", [&](Text v) { readEnum(v, kHuds, hud); }},
             {"video.anisotropy", [&](Text v) { readInt(v, 1, 16, anisotropy); }},
+            {"video.light", [&](Text v) { readInt(v, 0, 200, light); }},
+            {"video.glow", [&](Text v) { readInt(v, 0, 200, glow); }},
+            {"video.shadows", [&](Text v) { readInt(v, 0, 200, shadows); }},
+            {"video.reflections", [&](Text v) { readInt(v, 0, 200, reflections); }},
+            {"video.colour", [&](Text v) { readInt(v, 0, 200, colour); }},
+            {"video.smooth_edges", [&](Text v) { readBool(v, smoothEdges); }},
+            {"video.speed_blur", [&](Text v) { readEnum(v, kLevels, speedBlur); }},
+            {"video.shadow_quality", [&](Text v) { readEnum(v, kLevels, shadowQuality); shadowQuality = std::max(shadowQuality, 1); }},
+            {"video.reflection_quality", [&](Text v) { readEnum(v, kLevels, reflectionQuality); reflectionQuality = std::max(reflectionQuality, 1); }},
+            {"video.rain", [&](Text v) { readEnum(v, kLevels, rain); }},
+            {"video.fog", [&](Text v) { readEnum(v, kLevels, fog); }},
+            {"video.sun", [&](Text v) { readEnum(v, kLevels, sun); }},
+            {"video.sparks", [&](Text v) { readEnum(v, kLevels, debris); }},
+            {"video.windscreen_drops", [&](Text v) { readEnum(v, kLevels, windscreen); }},
+            {"video.wiper", [&](Text v) { readEnum(v, kWipers, wiper); }},
+            {"video.wiper1_x", [&](Text v) { readInt(v, -700, 700, wiperX[0]); }},
+            {"video.wiper1_y", [&](Text v) { readInt(v, 200, 520, wiperY[0]); }},
+            {"video.wiper1_length", [&](Text v) { readInt(v, 100, 900, wiperLength[0]); }},
+            {"video.wiper2_x", [&](Text v) { readInt(v, -700, 700, wiperX[1]); }},
+            {"video.wiper2_y", [&](Text v) { readInt(v, 200, 520, wiperY[1]); }},
+            {"video.wiper2_length", [&](Text v) { readInt(v, 100, 900, wiperLength[1]); }},
+            {"video.wiper_rest", [&](Text v) { readInt(v, -30, 210, wiperRest); }},
+            {"video.wiper_end", [&](Text v) { readInt(v, -30, 210, wiperEnd); }},
+            {"video.wiper_width", [&](Text v) { readInt(v, 2, 80, wiperWidth); }},
+            {"video.auto_detail", [&](Text v) { readBool(v, autoDetail); }},
+            {"video.measured_card", [&](Text v) { measuredCard = v; }},
             {"video.integer_scale", [&](Text v) { readBool(v, integerScale); }},
             {"video.smooth_output", [&](Text v) { readBool(v, smoothOutput); }},
             {"video.hide_mouse", [&](Text v) { readBool(v, hideMouse); }},
+            {"video.texture_packs", [&](Text v) { readBool(v, texturePacks); }},
+            {"video.export_textures", [&](Text v) { readBool(v, exportTextures); }},
             {"video.vsync", [&](Text v) { readBool(v, vsync); }},
             {"audio.enabled", [&](Text v) { readBool(v, sound); }},
             {"game.language", [&](Text v) { readEnum(v, kLanguages, language); }},
@@ -280,7 +365,7 @@ namespace td3
         std::ofstream out(path, std::ios::trunc);
         out << "; Thrill Drive 3 Recomp settings, written by the launcher and the game's menu\n"
             << "[video]\n"
-            << "renderer = " << (highResolution ? "opengl" : "software") << "\n"
+            << "renderer = " << (!highResolution ? "software" : vulkan ? "vulkan" : "opengl") << "\n"
             << "window_mode = " << kWindowModes[static_cast<int>(windowMode)] << "\n"
             << "window_width = " << windowWidth << "\n"
             << "window_height = " << windowHeight << "\n"
@@ -290,9 +375,37 @@ namespace td3
             << "aspect = " << kAspects[static_cast<int>(aspect)] << "\n"
             << "hud = " << kHuds[static_cast<int>(hud)] << "\n"
             << "anisotropy = " << anisotropy << "\n"
+            << "light = " << light << "\n"
+            << "glow = " << glow << "\n"
+            << "shadows = " << shadows << "\n"
+            << "reflections = " << reflections << "\n"
+            << "colour = " << colour << "\n"
+            << "smooth_edges = " << smoothEdges << "\n"
+            << "speed_blur = " << kLevels[speedBlur] << "\n"
+            << "shadow_quality = " << kLevels[shadowQuality] << "\n"
+            << "reflection_quality = " << kLevels[reflectionQuality] << "\n"
+            << "rain = " << kLevels[rain] << "\n"
+            << "fog = " << kLevels[fog] << "\n"
+            << "sun = " << kLevels[sun] << "\n"
+            << "sparks = " << kLevels[debris] << "\n"
+            << "windscreen_drops = " << kLevels[windscreen] << "\n"
+            << "wiper = " << kWipers[wiper] << "\n"
+            << "wiper1_x = " << wiperX[0] << "\n"
+            << "wiper1_y = " << wiperY[0] << "\n"
+            << "wiper1_length = " << wiperLength[0] << "\n"
+            << "wiper2_x = " << wiperX[1] << "\n"
+            << "wiper2_y = " << wiperY[1] << "\n"
+            << "wiper2_length = " << wiperLength[1] << "\n"
+            << "wiper_rest = " << wiperRest << "\n"
+            << "wiper_end = " << wiperEnd << "\n"
+            << "wiper_width = " << wiperWidth << "\n"
+            << "auto_detail = " << autoDetail << "\n"
+            << "measured_card = " << measuredCard << "\n"
             << "integer_scale = " << integerScale << "\n"
             << "smooth_output = " << smoothOutput << "\n"
             << "hide_mouse = " << hideMouse << "\n"
+            << "texture_packs = " << texturePacks << "\n"
+            << "export_textures = " << exportTextures << "\n"
             << "vsync = " << vsync << "\n"
             << "\n[audio]\n"
             << "enabled = " << sound << "\n"
@@ -365,6 +478,7 @@ namespace td3
     {
         video.title = "Thrill Drive 3";
         video.highResolution = highResolution;
+        video.vulkan = vulkan;
         video.windowMode = windowMode;
         // RecompLauncher im Big-Picture-Modus (Sofa, Steam Deck): dort erwartet man das volle Bild; die Einstellung bleibt, wie sie ist
         if (const char *mode = std::getenv("RECOMPLAUNCHER_MODE"); mode && std::strcmp(mode, "bigpicture") == 0 && windowMode == PS2WindowMode::Window)
@@ -378,12 +492,26 @@ namespace td3
         video.volume = sound ? static_cast<float>(volume) / 100.0f : 0.0f;
 
         static constexpr float kShapes[] = {4.0f / 3.0f, 16.0f / 9.0f, 21.0f / 9.0f, 0.0f, 4.0f / 3.0f};
+        static constexpr float kSpeedBlur[] = {0.0f, 0.5f, 1.0f, 1.8f}, kRain[] = {0.0f, 0.5f, 1.0f, 1.6f};
+        static constexpr float kWiper[] = {0.0f, 2.4f, 1.2f}; // Sekunden von einem Wischen zum nächsten
         static constexpr uint32_t kHudPercent[] = {0, 100, 25, 50, 75};
         video.hd.scale = static_cast<uint32_t>(internalScale);
         video.hd.aspect = kShapes[static_cast<int>(aspect)];
         video.hd.stretch = aspect == Aspect::Stretch;
         video.hd.hudEdgePercent = kHudPercent[static_cast<int>(hud)];
         video.hd.anisotropy = static_cast<uint32_t>(anisotropy);
+        const auto part = [](int percent) { return static_cast<float>(percent) / 100.0f; };
+        video.hd.effects = {part(light), part(glow), part(shadows), part(reflections), part(colour), smoothEdges, kSpeedBlur[speedBlur],
+                            static_cast<uint32_t>(shadowQuality - 1), static_cast<uint32_t>(reflectionQuality - 1), kRain[rain], kRain[windscreen], kWiper[wiper]};
+        for (int i = 0; i < 2; ++i)
+            video.hd.effects.wipers[i] = {static_cast<float>(wiperX[i]), static_cast<float>(wiperY[i]), static_cast<float>(wiperLength[i])};
+        video.hd.effects.wiperRest = static_cast<float>(wiperRest) * 3.14159265f / 180.0f;
+        video.hd.effects.wiperEnd = static_cast<float>(wiperEnd == wiperRest ? wiperRest + 1 : wiperEnd) * 3.14159265f / 180.0f;
+        video.hd.effects.wiperWidth = static_cast<float>(wiperWidth);
+        video.hd.effects.wiperPreview = wiperPreview;
+        video.hd.effects.fog = kRain[fog];
+        video.hd.effects.sun = kRain[sun];
+        video.hd.effects.debris = kRain[debris];
         video.hd.integerScale = integerScale;
         video.hd.smooth = smoothOutput;
     }

@@ -6,13 +6,13 @@
 #include "td3_outputs.h"
 #include "td3_room.h"
 #include "td3_achievements.h"
+#include "td3_textures.h"
 
 #include "ps2_runtime.h"
+#include "runtime/ps2_host_video.h"
 
 #include "imgui.h"
 #include "raylib.h"
-#include "rlgl.h"
-#include "rlImGui.h"
 
 #include <algorithm>
 #include <cmath>
@@ -41,6 +41,8 @@ namespace
         {{512, 312, 628, 408}, {380, 215, 640, 362}, true, true}, // Abbiegepfeil rechts
     };
 
+    constexpr float kUnitsPerKmh = 2.8f / 60.0f; // was ein Auto je Bild und km/h zurücklegt (td3_ffb_telemetry.cpp)
+
     class HostUi final : public PS2HostUi
     {
     public:
@@ -50,12 +52,18 @@ namespace
         {
             m_settings.load(m_menu.iniPath);
             m_settings.apply(video);
+            if (m_settings.highResolution)
+            {
+                td3::texturesInit();
+                td3::texturesConfigure(m_settings.exportTextures, m_settings.texturePacks);
+            }
             video.hudAreas = {std::begin(kHudAreas), std::end(kHudAreas)};
             m_menu.inGame = true;
             ps2x_spu2_keyon_hook = [](uint32_t, uint32_t, uint32_t startAddress) { td3::Controls::ffb_sound(startAddress); };
             m_menu.configPath = td3::gameConfigPath();
             m_menu.page = td3::Menu::Video;
             m_menu.startedHighResolution = m_settings.highResolution;
+            m_menu.startedVulkan = m_settings.vulkan;
             td3::startOutputs(m_settings.outputMode, m_settings.outputPort, m_settings.outputGame);
             m_menu.networkPath = std::filesystem::path(m_menu.configPath).replace_filename("network.xml").string();
             m_settings.networkId = td3::readNetworkId(m_menu.networkPath);
@@ -68,8 +76,85 @@ namespace
         bool Draw(PS2Runtime &runtime, PS2HostVideo &video) override
         {
             const bool open = drawFrame(runtime, video);
+            if (!open) // im angehaltenen Bild bleibt das Tempo, wie es war
+            {
+                video.hd.speed = m_car.valid ? m_car.speed * kUnitsPerKmh : 0.0f;
+                impacts(video.hd.impact);
+            }
+            measureDetail(video, open);
             saveShot();
             return open;
+        }
+
+        // Wo das eigene Auto anstößt oder entlangschleift, für Funken und Splitter (wie das Lenkrad in td3_ffb_telemetry.cpp:
+        // das Spiel meldet die Berührung, die Seite kommt aus der Querbeschleunigung)
+        void impacts(GSHdSettings::Impact &out)
+        {
+            const td3::Telemetry &t = m_car;
+            out.scrape = 0.0f;
+            const double now = GetTime();
+            if (!t.valid || !m_settings.debris)
+            {
+                m_hitHave = false;
+                if (m_hitLost < 0)
+                    m_hitLost = now;
+                m_scrape = 0.0f;
+                return;
+            }
+            // (fehlt das Auto nur ein Bild lang, mitten im Unfall, gilt es nicht als neu gefunden)
+            if (m_hitLost >= 0 && now - m_hitLost > 1.0)
+                m_hitSince = 0.0f;
+            m_hitLost = -1.0;
+            if (m_hitHave && t.position[0] == m_hitPos[0] && t.position[2] == m_hitPos[2])
+            {
+                out.scrape = m_scrape; // (das Spiel hat in diesem Bild nicht gerechnet)
+                return;
+            }
+            // Nach einer Unfallszene oder dem Zurücksetzen auf die Strecke ist der Unterschied zum letzten Schritt kein Stoß
+            if (m_hitHave)
+            {
+                const float gap = static_cast<float>(now - m_hitTime);
+                const float way = std::hypot(t.position[0] - m_hitPos[0], t.position[2] - m_hitPos[2]);
+                if ((gap > 0.25f && std::fabs(m_hitSpeed - t.speed) > 3.0f) || way > std::max(t.speed, m_hitSpeed) * 2.8f * std::min(gap, 0.1f) * 2.5f + 30.0f)
+                {
+                    m_hitHave = false;
+                    m_hitSince = std::min(m_hitSince, 2.0f);
+                    m_scrape = 0.0f;
+                }
+            }
+            const float dt = m_hitHave ? std::clamp(static_cast<float>(now - m_hitTime), 1.0f / 60, 0.1f) : 0.0f;
+            const float vx = dt > 0 ? (t.position[0] - m_hitPos[0]) / dt : 0.0f, vz = dt > 0 ? (t.position[2] - m_hitPos[2]) / dt : 0.0f;
+            if (m_hitHave && dt > 0)
+            {
+                // Querbeschleunigung in g, nach rechts positiv: wer nach rechts geworfen wird, ist links angestoßen
+                const float across = ((vx - m_hitVel[0]) * t.direction[1] - (vz - m_hitVel[1]) * t.direction[0]) / dt / 10.0f / 9.81f;
+                const float loss = std::max(0.0f, m_hitSpeed - t.speed);
+                const bool sudden = loss > (t.brake > 0.5f ? 4.5f : 3.0f);
+                m_hitSince += dt;
+                // (die Wand meldet das Spiel mit ihrer Seite: 1 links, 2 rechts)
+                if ((t.contact & 3) == 1 || (t.contact & 3) == 2)
+                    m_hitSide = (t.contact & 3) == 1 ? -1.0f : 1.0f;
+                else if (std::fabs(across) > 0.3f || !(m_hitContact & 7))
+                    m_hitSide = across > 0 ? -1.0f : 1.0f;
+                // (in den ersten Sekunden wird das Auto noch auf die Strecke gesetzt)
+                if (m_hitSince > 3.0f && ((t.contact && ((t.contact & ~m_hitContact) || loss > 2.5f)) || sudden))
+                {
+                    const float least = ((t.contact & 8) || sudden) ? 0.85f : (t.contact & 4) ? 0.65f : 0.3f;
+                    out.hit = std::clamp(0.3f + loss / 12.0f + std::min(std::fabs(across), 3.0f) * 0.08f, least, 1.0f); // (an der Wand springt die Position: zig g)
+                    out.side = std::fabs(across) < 0.4f && loss > 3.0f ? 0.0f : m_hitSide;
+                    out.car = (t.contact & 4) != 0;
+                    ++out.hits;
+                }
+                m_scrape = m_hitSince > 3.0f && (t.contact & 7) && t.speed > 15.0f ? m_hitSide * std::clamp(t.speed / 120.0f, 0.2f, 1.0f) : 0.0f;
+            }
+            out.scrape = m_scrape;
+            m_hitHave = true;
+            m_hitTime = now;
+            std::copy(t.position, t.position + 3, m_hitPos);
+            m_hitVel[0] = vx;
+            m_hitVel[1] = vz;
+            m_hitSpeed = t.speed;
+            m_hitContact = t.contact;
         }
 
         bool drawFrame(PS2Runtime &runtime, PS2HostVideo &video)
@@ -82,7 +167,6 @@ namespace
                     drawLoading();
                 else
                 {
-                    UnloadTexture(m_picture);
                     m_shownAt = GetTime();
                     video.unthrottled = false;
                     m_settings.apply(video);
@@ -116,6 +200,7 @@ namespace
             }
             if (!m_open)
             {
+                video.hd.effects.wiperPreview = false; // nur zum Einrichten im Menü
                 linkNotice(phase);
                 return false;
             }
@@ -130,20 +215,32 @@ namespace
             loadFont();
 
             td3::feed_nav(m_menu.controls);
-            rlImGuiBegin();
+            ps2UiBegin();
             ImGui::PushFont(m_font, kFontSize * scale);
             ImGui::GetBackgroundDrawList()->AddRectFilled(ImVec2(0, 0), ImVec2(width, height), IM_COL32(6, 8, 12, 150));
             const ImVec2 size(std::min(width, 1120.0f * scale), std::min(height, 760.0f * scale));
             ImGui::SetNextWindowPos(ImVec2((width - size.x) * 0.5f, (height - size.y) * 0.5f));
             ImGui::SetNextWindowSize(size);
             ImGui::Begin("##game_menu", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings);
+            if (m_menu.startedHighResolution)
+            {
+                const td3::TextureStats stats = td3::textureStats();
+                m_menu.texturesInfo = std::to_string(stats.packPictures) + " pictures in textures\\replace, " + std::to_string(stats.replaced) +
+                                      " of them drawn so far. Exported: " + std::to_string(stats.exported) + " now, " + std::to_string(stats.known) + " in textures\\dump.";
+            }
             m_menu.draw(scale);
             ImGui::End();
             ImGui::PopFont();
-            rlImGuiEnd();
+            ps2UiEnd();
             ImGui::GetStyle() = previous;
 
             m_settings.apply(video);
+            td3::texturesConfigure(m_settings.exportTextures, m_settings.texturePacks);
+            if (m_menu.rescanTextures)
+            {
+                m_menu.rescanTextures = false;
+                td3::texturesRescan();
+            }
             if (m_menu.resume || m_menu.quit)
             {
                 if (m_menu.dirty)
@@ -227,6 +324,48 @@ namespace
         // was die anderen tun, während man wählt oder lädt, eine schwache Leitung (Ping über 200 ms oder ein Zehntel der
         // Pakete verloren) und eine, die nichts mehr bringt. [link] notices schaltet es für das Internet, notices_lan für
         // das lokale Netz, show_ping zeigt dauernd den Ping. Jedes Bild, solange das Menü zu ist.
+        // Sucht einmal je Grafikkarte den höchsten Detailgrad, der mit Reserve 60 Bilder je Sekunde schafft: im ersten Rennen,
+        // während die Uhr des Spiels steht. Regen und volle Straßen kosten mehr als das gemessene Bild, daher die Reserve.
+        void measureDetail(PS2HostVideo &video, bool open)
+        {
+            constexpr float kEnough = 8.5f; // ms je Bild
+            if (!video.measured.empty())
+            {
+                const std::vector<float> measured = std::move(video.measured);
+                video.measured.clear();
+                if (measured.front() <= 0.0f) // noch keine Szene zu sehen
+                    return;
+                int best = td3::Settings::Low;
+                // (wird eine Stufe zu langsam, misst der Runner die höheren nicht mehr)
+                std::string times;
+                for (size_t i = 0; i < measured.size(); ++i)
+                {
+                    times += TextFormat(" %.1f", measured[i]);
+                    if (measured[i] <= kEnough)
+                        best = static_cast<int>(i);
+                }
+                static const char *const names[] = {"Low", "Medium", "High", "Ultra"};
+                std::cout << "[td3] detail:" << times << " ms on " << video.graphicsCard << ", " << names[best] << std::endl;
+                m_settings.applyDetail(static_cast<td3::Settings::Detail>(best));
+                m_settings.measuredCard = video.graphicsCard;
+                m_settings.apply(video);
+                m_menu.save();
+                m_note = std::string("Graphics detail for this computer: ") + names[best];
+                m_noteUntil = GetTime() + 5.0;
+                return;
+            }
+            if (open || !m_settings.autoDetail || video.graphicsCard.empty() || m_settings.measuredCard == video.graphicsCard || !m_car.valid || video.unthrottled)
+                return;
+            for (int i = 0; i < td3::Settings::DetailCount; ++i)
+            {
+                td3::Settings settings = m_settings;
+                settings.applyDetail(static_cast<td3::Settings::Detail>(i));
+                PS2HostVideo as = video;
+                settings.apply(as);
+                video.measure.push_back(as.hd);
+            }
+        }
+
         void linkNotice(td3::LinkPhase own)
         {
             const td3::LinkStatus st = td3::linkStatus();
@@ -346,6 +485,8 @@ namespace
             // (ein Verbund, der gar nicht zustande kam, hat keine Adressen: dann gilt, was für eines von beiden an ist)
             if (!(st.mode ? (st.local ? m_settings.linkNoticesLan : m_settings.linkNotices) : m_settings.linkNotices || m_settings.linkNoticesLan))
                 lines.clear();
+            if (lines.empty() && t < m_noteUntil)
+                lines = {m_note};
             std::string ping;
             if (m_settings.linkShowPing && connected && count)
                 ping = st.worstPingMs < 0 ? "Ping not measured" : st.lossPercent ? TextFormat("Ping %d ms, %d %% lost", st.worstPingMs, st.lossPercent) : TextFormat("Ping %d ms", st.worstPingMs);
@@ -354,7 +495,7 @@ namespace
 
             const float width = static_cast<float>(GetRenderWidth()), height = static_cast<float>(GetRenderHeight());
             loadFont();
-            rlImGuiBegin();
+            ps2UiBegin();
             ImGui::PushFont(m_font, kFontSize);
             ImDrawList &list = *ImGui::GetForegroundDrawList();
             ImFont *font = ImGui::GetFont();
@@ -386,7 +527,7 @@ namespace
                 list.AddText(font, small, at, st.worstPingMs > 200 || st.lossPercent >= 10 ? IM_COL32(255, 205, 110, 255) : IM_COL32(220, 225, 235, 255), ping.c_str());
             }
             ImGui::PopFont();
-            rlImGuiEnd();
+            ps2UiEnd();
         }
 
         void event(const std::string &what, double seconds)
@@ -404,34 +545,32 @@ namespace
             if (!folder || GetTime() < m_nextShot)
                 return;
             m_nextShot = std::floor(GetTime()) + 1.0;
-            rlDrawRenderBatchActive();
-            const int width = GetRenderWidth(), height = GetRenderHeight();
-            Image image{rlReadScreenPixels(width, height), width, height, 1, PIXELFORMAT_UNCOMPRESSED_R8G8B8A8};
-            ExportImage(image, TextFormat("%s/shot_%03d.png", folder, static_cast<int>(m_nextShot) - 1));
-            UnloadImage(image);
+            ps2UiCapture([file = std::string(TextFormat("%s/shot_%03d.png", folder, static_cast<int>(m_nextShot) - 1))](std::vector<uint8_t> &pixels, uint32_t width, uint32_t height) {
+                ExportImage(Image{pixels.data(), static_cast<int>(width), static_cast<int>(height), 1, PIXELFORMAT_UNCOMPRESSED_R8G8B8A8}, file.c_str());
+            });
         }
 
         void drawLoading()
         {
-            if (!m_picture.id)
+            if (!m_picture)
             {
                 if (const auto data = td3::exeResource(L"LOADING"); !data.empty())
                 {
-                    const Image image = LoadImageFromMemory(".png", data.data(), static_cast<int>(data.size()));
-                    m_picture = LoadTextureFromImage(image);
+                    Image image = LoadImageFromMemory(".png", data.data(), static_cast<int>(data.size()));
+                    ImageFormat(&image, PIXELFORMAT_UNCOMPRESSED_R8G8B8A8);
+                    m_picture = ps2UiPicture(static_cast<const uint8_t *>(image.data), image.width, image.height);
+                    m_pictureShape = static_cast<float>(image.width) / static_cast<float>(image.height);
                     UnloadImage(image);
-                    GenTextureMipmaps(&m_picture);
-                    SetTextureFilter(m_picture, TEXTURE_FILTER_TRILINEAR);
                 }
             }
             const float width = static_cast<float>(GetRenderWidth()), height = static_cast<float>(GetRenderHeight());
             loadFont();
-            rlImGuiBegin();
+            ps2UiBegin();
             ImGui::PushFont(m_font, kFontSize);
-            td3::drawLoading(m_picture.id, m_picture.id ? static_cast<float>(m_picture.width) / static_cast<float>(m_picture.height) : 1.0f, width, height,
+            td3::drawLoading(m_picture, m_pictureShape, width, height,
                              "Loading, please wait ...", "Thrill Drive 3 is starting", -1.0f);
             ImGui::PopFont();
-            rlImGuiEnd();
+            ps2UiEnd();
         }
 
         void loadFont()
@@ -461,7 +600,7 @@ namespace
                 startForce();
             }
             td3::CabinetInputs in;
-            m_controls.update(in, IsWindowFocused() || m_controls.key_source, GetFrameTime(), m_open);
+            m_controls.update(in, IsWindowFocused() || m_controls.key_source, ps2UiFrameTime(), m_open);
             const bool alt = IsKeyDown(KEY_LEFT_ALT) || IsKeyDown(KEY_RIGHT_ALT); // Alt+Enter wechselt ins Vollbild
             td3::CabinetState state{in.coin, in.start && !alt, in.service, in.test, in.belt, in.gearUp, in.gearDown, in.steer, in.accel, in.brake};
             if (m_open)
@@ -476,8 +615,8 @@ namespace
             if (!m_achievements)
                 td3::achievementsInit(runtime.memory().getRDRAM());
             m_achievements = true;
-            td3::Telemetry car;
-            if (m_settings.ffb.model == 1 || td3::achievementsActive())
+            td3::Telemetry &car = m_car = {};
+            if (m_settings.ffb.model == 1 || td3::achievementsActive() || (m_menu.startedVulkan && (m_settings.speedBlur || m_settings.autoDetail || m_settings.debris)))
                 car = td3::readTelemetry(runtime.memory().getRDRAM(), GetTime());
             if (m_settings.ffb.model == 1)
                 m_controls.ffb_telemetry(wheel.live ? car : td3::Telemetry{}, GetTime());
@@ -487,6 +626,7 @@ namespace
                     players++;
                 td3::achievementsFrame(m_phase, players, car);
             }
+            td3::texturesFrame();
             if (!m_open)
                 m_controls.ffb_update(wheel);
             else if (m_hub.ffb_active())
@@ -564,6 +704,15 @@ namespace
         uint32_t m_section = 0; // Abschnitt des Vorspanns im letzten Bild
         double m_waitEnds = 0.0;
         // Hinweise des Verbunds (linkNotice)
+        td3::Telemetry m_car;     // das eigene Auto in diesem Bild
+        // impacts(): der Stand des letzten Bilds
+        bool m_hitHave = false;
+        double m_hitTime = 0.0;
+        float m_hitPos[3]{}, m_hitVel[2]{}, m_hitSpeed = 0.0f, m_hitSince = 0.0f, m_hitSide = 1.0f, m_scrape = 0.0f;
+        int m_hitContact = 0;
+        double m_hitLost = -1.0; // seit wann das Auto fehlt (-1: es ist da)
+        std::string m_note;       // ein Hinweis im Bild
+        double m_noteUntil = 0.0;
         double m_shownAt = 0.0;   // seit wann das Spiel zu sehen ist
         bool m_raceShown = false; // das Rennen ist geladen
         bool m_linked = false;    // es war schon jemand verbunden
@@ -576,7 +725,8 @@ namespace
         double m_eventUntil = 0.0, m_weakUntil = -100.0;
         int m_said = 0;
         double m_nextShot = 0.0;
-        Texture2D m_picture{};
+        uint64_t m_picture = 0; // das Ladebild
+        float m_pictureShape = 1.0f;
     };
 
     HostUi g_hostUi;

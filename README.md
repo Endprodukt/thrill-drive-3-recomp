@@ -9,7 +9,7 @@ program, statically recompiled with [PS2Recomp](https://github.com/ran-j/PS2Reco
 
 The game's main program is translated from MIPS (Emotion Engine) to C++ and compiled; the VU1 microprograms are
 recompiled too. The original sound and file modules of the I/O processor run in PS2Recomp's interpreter. Around the
-game logic are an OpenGL renderer, widescreen, wheel and pad input, force feedback and a launcher.
+game logic are OpenGL and Vulkan renderers (the latter with optional lighting, bloom, shadows, reflections, speed blur, drops on the windscreen with wipers, ground mist, sun glare and rays, sparks and debris in crashes, in four detail levels the game can pick by measuring the computer), widescreen, wheel and pad input, force feedback and a launcher.
 
 > **Work in progress.** Full races run at 60 pictures a second, with sound. Expect rough edges.
 > You need your own MAME files - no ROMs, BIOS, keys or game data are included.
@@ -25,7 +25,7 @@ MAME's `thrild3j` set and the Python 2 BIOS:
 | `kpython2.zip` | the BIOS `ps2-0190j-20030822.bin` |
 | `kek.bin`, `eks.bin`, `cks.bin` | the MagicGate key files of the BIOS |
 
-Windows 10 / 11 (64 bit), a processor with AVX2, OpenGL 3.3, an NTFS drive with about 2 GB free for the first start.
+Windows 10 / 11 (64 bit), a processor with AVX2, OpenGL 3.3 (Vulkan 1.3 for the optional Vulkan renderer), an NTFS drive with about 2 GB free for the first start.
 
 ## How the first start works
 
@@ -47,6 +47,7 @@ checked block by block against the interpreter.
 - Keyboard, XInput, SDL3 and DirectInput devices with free bindings, curves and calibration
 - Force feedback as the arcade cabinet does it
 - Sound as the chip makes it: Gaussian interpolation, noise, pitch modulation and reverb
+- HD texture packs (PNG, WebP or BC7 in DDS, loose or zipped) and texture export, see `README.txt` in the package
 - Linked play for up to four PCs, in the home network or over the internet (see below)
 - The arcade's first-start routine (service, calibration) runs automatically
 
@@ -112,6 +113,7 @@ Requirements: Visual Studio 2022 with the ClangCL toolset, CMake, Ninja, Python 
 > own `data/elf` output is planned.
 
 1. `tools/build_ps2recomp.ps1` clones PS2Recomp at revision `ccc1655`, applies `patches/ps2recomp.patch` and builds it.
+   The Vulkan renderer is included when the Vulkan SDK (1.3 or newer) is installed.
 2. `tools/recompile.ps1` translates the game and builds the program, `tools/build_launcher.ps1` the launcher.
 3. `tools/make_release.ps1` puts the package together (`-Public` adds `source.zip` and a zip of the package).
 

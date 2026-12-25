@@ -8,6 +8,10 @@ namespace td3
     namespace
     {
         constexpr float kPi = 3.14159265f;
+        constexpr float kSettle = 3.0f; // Sekunden nach dem Finden des Autos, bis Stöße zählen und die Kraft ganz da ist
+        constexpr float kGone = 1.0f;   // fehlt das Auto kürzer (ein Bild lang, mitten im Unfall), gilt es nicht als neu gefunden
+        constexpr float kSwing = 0.25f; // so lange drückt das Lenkrad nach einem Unfall in eine Richtung, bevor es umschlägt: ein Schlag, kein Rütteln
+        constexpr float kSwingPause = 0.5f; // danach zählt so lange kein neuer Stoß
         // Die Welt des Spiels misst etwa in Dezimetern: 1 km/h sind 2.8 Einheiten je Sekunde (Position gegen Tacho)
         constexpr float kUnitsPerMs = 10.0f;
         constexpr float kG = 9.81f;
@@ -36,8 +40,19 @@ namespace td3
         if (!t.valid)
         {
             m_havePrev = false;
+            if (m_lostAt < 0)
+                m_lostAt = now;
             return;
         }
+        if (m_lostAt >= 0)
+        {
+            if (now - m_lostAt > kGone)
+                m_since = 0;
+            m_lostAt = -1;
+        }
+        // Das Auto steht schon im Speicher, während das Rennen noch lädt, und wird dann auf die Strecke gesetzt: bis es
+        // dort ruhig steht, gibt es weder Stöße noch Unfälle (und step() blendet die Kraft erst ein).
+        const bool settled = m_since > kSettle;
         m_speedN = std::clamp(t.speed / 200.0f, 0.0f, 1.3f);
         const float slow = 1.0f - std::min(1.0f, t.speed / 30.0f);
 
@@ -54,9 +69,24 @@ namespace td3
         // Dämpfung: im Stand schwer, in Fahrt mit der Geschwindigkeit wachsend
         m_damper = std::clamp(m_c.standstill * 0.4f * slow + m_c.damping * (0.15f + 0.2f * std::min(1.0f, m_speedN)), 0.0f, 1.0f);
 
-        const bool moved = !m_havePrev || t.position[0] != m_pos[0] || t.position[2] != m_pos[2] || t.position[1] != m_pos[1];
+        // (die Höhe allein zählt nicht: sie liest sich in einzelnen Bildern als 0, während das Spiel sie schreibt)
+        const bool moved = !m_havePrev || t.position[0] != m_pos[0] || t.position[2] != m_pos[2];
         if (!moved)
             return;
+        // Steht das Auto lange (eine Unfallszene) oder wird es versetzt (zurück auf die Strecke), ist der Unterschied zum
+        // letzten Schritt kein Stoß: von vorn anfangen und kurz nichts zählen.
+        if (m_havePrev)
+        {
+            const float gap = static_cast<float>(now - m_stepTime);
+            const float way = std::hypot(t.position[0] - m_pos[0], t.position[2] - m_pos[2]);
+            const float most = std::max(t.speed, m_prevSpeed) * 2.8f * std::min(gap, 0.1f) * 2.5f + 30.0f;
+            if ((gap > 0.25f && std::fabs(m_prevSpeed - t.speed) > 3.0f) || way > most)
+            {
+                m_havePrev = false;
+                m_quietUntil = now + 1.0;
+                m_latTarget = m_slipTarget = 0;
+            }
+        }
         const float dt = m_havePrev ? std::clamp(static_cast<float>(now - m_stepTime), 1.0f / 60, 0.1f) : 0.0f;
         // vorne ist gegen die gespeicherte Richtung; rechts so, dass eine Rechtskurve nach rechts beschleunigt
         const float fx = -t.direction[0], fz = -t.direction[1], rx = t.direction[1], rz = -t.direction[0];
@@ -78,27 +108,41 @@ namespace td3
             m_vel[1] = vz;
 
             // Berührung (das Spiel meldet sie: 1 und 2 Wand, 4 Fahrzeug, 8 harter Stoß) oder ein plötzlicher Verlust an
-            // Geschwindigkeit (Bremsen nimmt je Schritt höchstens etwa 2 km/h): ein kräftiger Schlag zur Seite, in die das
-            // Auto geworfen wird, und ein Rumpeln. Die Seite aus der Querbeschleunigung, sonst aus der Drehung des Autos.
+            // Geschwindigkeit (Bremsen nimmt je Schritt höchstens etwa 2 km/h): das Lenkrad schlägt zur Seite, in die das
+            // Auto geworfen wird, schlägt zurück und nach einem harten Stoß noch einmal hin, ohne Rütteln. Die Seite aus
+            // der Querbeschleunigung, sonst aus der Drehung des Autos.
             const float loss = std::max(0.0f, m_prevSpeed - t.speed);
             const int fresh = t.contact & ~m_contact;
             const bool sudden = loss > (t.brake > 0.5f ? 4.5f : 3.0f);
-            if ((t.contact && (fresh || loss > 2.5f)) || sudden)
+            if (settled && now >= m_quietUntil && ((t.contact && (fresh || loss > 2.5f)) || sudden))
             {
-                const float side = ar > 0.15f ? 1.0f : ar < -0.15f ? -1.0f : yaw > 0.004f ? 1.0f : yaw < -0.004f ? -1.0f : (noise() > 0 ? 1.0f : -1.0f);
-                const float hit = std::clamp(0.45f + loss / 12.0f + std::fabs(ar) * 0.08f, 0.45f, 1.0f);
+                // (die Wand meldet das Spiel mit ihrer Seite: 1 links, 2 rechts, gemessen am 24. Dezember 2026)
+                const int wall = t.contact & 3;
+                const float side = wall == 1 ? 1.0f : wall == 2 ? -1.0f : ar > 0.15f ? 1.0f : ar < -0.15f ? -1.0f : yaw > 0.004f ? 1.0f : yaw < -0.004f ? -1.0f : (noise() > 0 ? 1.0f : -1.0f);
+                // ein harter Schlag schüttelt immer kräftig, ein anderes Auto deutlich, eine Wand nach dem Tempoverlust
+                const float least = ((t.contact & 8) || sudden) ? 0.85f : (t.contact & 4) ? 0.65f : 0.45f;
+                const float hit = std::clamp(0.45f + loss / 12.0f + std::fabs(m_latTarget) * 0.08f, least, 1.0f); // (begrenzt: an der Wand springt die Position)
                 float strength = m_c.collision;
                 if (t.contact & 4)
                     strength = m_c.contact; // ein anderes Fahrzeug
                 else if ((t.contact & 3) && !(t.contact & 8) && !sudden)
                     strength = m_c.wall;
                 const float kick = side * hit * strength;
-                if (std::fabs(kick) > std::fabs(m_kick) * 0.6f)
+                // Das Lenkrad schlägt einmal zur Seite des Aufpralls, einmal zurück und nach einem harten Stoß noch einmal
+                // schwächer hin; dann ist Ruhe. Ein Unfall bremst über viele Schritte, und jeder meldet sich: der laufende
+                // Schlag wird davon höchstens stärker, nicht länger, und beginnt nicht von vorn.
+                if (m_kickTime >= m_kickLength + kSwingPause)
                 {
                     m_kick = kick;
-                    m_kickDecay = 4.5f;
+                    m_kickTime = 0;
+                    m_kickLength = (hit >= 0.7f ? 3.0f : 2.0f) * kSwing;
                 }
-                jolt(hit * 0.5f * strength, 12 + 4 * noise(), 5);
+                else if (kickLeft() > 0)
+                {
+                    m_kick = (m_kick < 0 ? -1.0f : 1.0f) * std::max(std::fabs(m_kick), std::fabs(kick));
+                    if (hit >= 0.7f)
+                        m_kickLength = 3.0f * kSwing; // aus dem Streifen wurde ein harter Stoß
+                }
             }
             // an der Wand oder einem Auto entlang: hält das Lenkrad weg davon und schabt
             m_wallTime = (t.contact & 7) ? 0.3f : std::max(0.0f, m_wallTime - dt);
@@ -112,10 +156,15 @@ namespace td3
             susp /= 5;
             const float dsusp = susp - m_susp;
             m_susp = susp;
-            if (std::fabs(dsusp) > 0.05f)
-                jolt(std::clamp(std::fabs(dsusp) * 2.5f, 0.0f, 1.0f) * m_c.bump * (dsusp > 0 ? 1.0f : -1.0f), 9 + 6 * noise(), 8);
+            // Der Aufbau taucht auch beim Bremsen, Anfahren und in Kurven ein, auf glatter Straße: das ist eine Bewegung in
+            // eine Richtung über mehrere Schritte. Ein Stoß vom Boden kehrt sofort um. Deshalb zählt, wie sehr sich die
+            // Änderung selbst ändert, und erst ab einer Schwelle.
+            const float shake = std::max(0.0f, std::fabs(dsusp - m_dsusp) * 0.5f - 0.015f);
+            m_dsusp = dsusp;
+            if (settled && shake > 0.05f)
+                jolt(std::clamp(shake * 2.0f, 0.0f, 0.7f) * m_c.bump * (dsusp > 0 ? 1.0f : -1.0f), 7 + 3 * noise(), 6);
             // die Unruhe der Federung (gleitend) gibt das Rumpeln des Untergrunds
-            m_roughTarget = std::min(0.25f, m_roughTarget * 0.85f + std::fabs(dsusp) * 0.9f) * std::min(1.0f, t.speed / 40.0f);
+            m_roughTarget = std::min(0.18f, m_roughTarget * 0.85f + shake * 0.9f) * std::min(1.0f, t.speed / 40.0f);
             (void)vy;
 
             // Gangwechsel: ein Schlag (abwechselnd zur Seite, wie ein Ruck durch den Antrieb) und ein kurzes Rattern
@@ -143,17 +192,23 @@ namespace td3
 
     float FfbTelemetry::step(float dt)
     {
+        // hin, zurück, schwächer hin: jeder Schlag steigt weich an und fällt weich ab
+        const int swing = static_cast<int>(m_kickTime / kSwing);
+        const float push = kickLeft() > 0 ? std::sqrt(std::sin((m_kickTime / kSwing - static_cast<float>(swing)) * kPi)) : 0.0f;
+        m_crash = clamp1(m_kick * push * (swing % 2 ? -1.0f : 1.0f) * (swing == 2 ? 0.6f : 1.0f) * m_c.master);
+        m_kickTime += dt;
         if (!m_valid)
         {
-            m_vibration = 0;
-            m_kick = m_shift = m_revPush = 0;
+            m_vibration = std::fabs(m_crash);
+            m_shift = m_revPush = 0;
             return 0;
         }
+        m_since += dt;
         m_slip = follow(m_slip, m_slipTarget, dt, 0.06f);
         m_lat = follow(m_lat, m_latTarget, dt, 0.15f);
         m_light = follow(m_light, std::min(0.8f, m_lightTarget * m_c.traction), dt, 0.1f);
         m_hold = follow(m_hold, m_holdTarget, dt, 0.05f);
-        m_rough = follow(m_rough, m_roughTarget * m_c.surface, dt, 0.15f);
+        m_rough = follow(m_rough, m_roughTarget * m_c.surface, dt, 0.25f);
 
         // Rückstellkraft: zur Fahrtrichtung der Vorderräder, aus der Mitte stetig wachsend und mit der Geschwindigkeit schwerer
         // (schon im Stand spürbar; steiler aus der Mitte fühlt sich das Lenkrad starr an); im Drift steht das Gleichgewicht beim Gegenlenken (der Schlupfwinkel), in Kurven
@@ -168,8 +223,7 @@ namespace td3
 
         // Stöße, Schaltschlag, das Kippen des Motors im Stand
         m_revPush = follow(m_revPush, m_revPushTarget, dt, 0.08f);
-        force += m_kick + m_hold + m_shift + m_revPush;
-        m_kick *= std::exp(-m_kickDecay * dt);
+        force += m_hold + m_shift + m_revPush;
         m_shift *= std::exp(-22.0f * dt);
         float vib = 0;
         for (Jolt &j : m_jolts)
@@ -183,16 +237,16 @@ namespace td3
         // Motor, Begrenzer, Untergrund, Bremse, durchdrehende Räder
         m_phEngine = std::fmod(m_phEngine + dt * m_engineHz, 1.0);
         m_phLimit = std::fmod(m_phLimit + dt * 55.0, 1.0);
-        m_phRough = std::fmod(m_phRough + dt * (14.0 + 26.0 * m_speedN), 1.0);
+        m_phRough = std::fmod(m_phRough + dt * (10.0 + 14.0 * m_speedN), 1.0); // tief und rund, kein Prasseln
         m_phBrake = std::fmod(m_phBrake + dt * 17.0, 1.0);
         m_phSpin = std::fmod(m_phSpin + dt * 32.0, 1.0);
         vib += m_engineAmp * static_cast<float>(std::sin(m_phEngine * 2 * kPi));
         vib += m_limiter * (m_phLimit < 0.5 ? 1.0f : -1.0f);
-        vib += m_rough * static_cast<float>(std::sin(m_phRough * 2 * kPi)) * (0.7f + 0.3f * noise());
+        vib += m_rough * static_cast<float>(std::sin(m_phRough * 2 * kPi));
         vib += m_brakeAmp * static_cast<float>(std::sin(m_phBrake * 2 * kPi));
         vib += m_spin * static_cast<float>(std::sin(m_phSpin * 2 * kPi));
-        m_vibration = std::min(1.0f, std::fabs(vib) * 3 + std::fabs(m_kick));
-        return clamp1((force + vib) * m_c.master);
+        m_vibration = std::min(1.0f, std::fabs(vib) * 3 + std::fabs(m_crash));
+        return clamp1((force + vib) * m_c.master) * std::clamp((m_since - 1.0f) / (kSettle - 1.0f), 0.0f, 1.0f);
     }
 
 }
