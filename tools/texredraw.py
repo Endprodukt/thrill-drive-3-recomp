@@ -24,13 +24,23 @@ Original vermessen, mit einer passenden Schrift in hoher Auflösung neu setzen, 
                 geglättet: scharfe Formen in den Originalfarben, ohne Säume. box darf fehlen (ganze Textur). Hat das
                 Original im Bereich zu viele Farben (Gemaltes, Verläufe, Fotos), bleibt er, wie er hochgerechnet wurde.
                 flat-Bereiche stehen im Plan vor den Texten, die in ihnen liegen
-        cls     Farbklasse der Füllung (aus lines.json); oder fill: "white" / "red"
+        cls     Farbklasse der Füllung (aus lines.json), bei einem Verlauf über zwei Klassen eine Liste; oder fill: "white" / "red"
         glyphs  optional: die Zeichenrahmen (aus lines.json), sonst werden die Zeichen spaltenweise getrennt
         min     optional: kleinste Deckung, ab der neu gesetzt wird (sonst MIN_COVER); für sehr kleine Zeichen
         group   optional: Zeilen mit demselben Namen bekommen die Schrift der ersten dieser Zeilen (und, bei gleicher
                 Farbklasse, ihre Farbe)
         font    optional: Dateiname einer Schrift; sonst die aus FONTS, deren Zeichen sich mit den Pixeln des Originals
-                am besten decken
+                am besten decken. Eine variable Schrift mit Achsen: "bahnschrift.ttf@700,75" (Stärke, Breite)
+        fonts   optional: eigene Auswahl statt FONTS
+        force   optional (true): die Zeile wird in jedem Fall neu gesetzt, mit der Schrift, die am nächsten kommt. Der Text
+                wird als Ganzes in den Rahmen seiner Füllung gesetzt (gleichmäßige Strichstärke); "|" trennt Stücke, die
+                getrennt stehen (Wörter eines Blatts, Ziffern eines Rasters): die Füllung wird an ihren größten Lücken
+                geteilt. Auf gemustertem Grund wird die alte Schrift herausgerechnet, ein Verlauf wird zu einer Farbe
+        wipe    optional (true): der ganze Rahmen wird vorher mit der Farbe des Grunds gefüllt (kleine Schrift auf farbigem
+                Schild, deren Randmischung sonst stehen bleibt; bei freistehender Schrift auch ein Rand darum)
+        height  optional, mit force: alle Stücke der Zeile bekommen diese Höhe (Pixel des Originals) um die gemeinsame Mitte
+        circle  optional: [x, y, Radius] im Original; nur Füllung in diesem Kreis zählt (Schrift in einem Ring gleicher Farbe)
+        edge    optional: Breite der Kontur in Pixeln des Originals (0: keine), statt sie zu messen
       Der Rest der Textur kommt aus <hochgerechnet-ordner> (vierfache Größe). Eine Zeile auf gemustertem Grund oder mit
       einem Verlauf in der Füllung bleibt, wie sie hochgerechnet wurde. --sheet schreibt Vergleichsbilder: Original | hochgerechnet | neu gesetzt.
 
@@ -66,7 +76,7 @@ def colour_class(a):
 
 def fill_mask(a, item):
     if 'cls' in item:
-        return colour_class(a) == item['cls']
+        return np.isin(colour_class(a), item['cls'])
     r, g, b, al = (a[:, :, i].astype(np.int32) for i in range(4))
     if item.get('fill') == 'red':
         return (al > 100) & (r > 150) & (g < 90) & (b < 90)
@@ -218,14 +228,47 @@ def cover(font, boxes, texts, fill, least=0.3):
     return 0.0 if min(each) < least and len(each) > 1 else sum(each) / len(each)
 
 
+def load_font(name):
+    """Schrift nach Dateiname, bei variablen Schriften mit Achsen: "bahnschrift.ttf@700,75"."""
+    file, _, axes = name.partition('@')
+    path = os.path.join(FONT_DIR, file)
+    if not os.path.exists(path):
+        return None
+    font = ImageFont.truetype(path, 200)
+    if axes:
+        font.set_variation_by_axes([float(v) for v in axes.split(',')])
+    return font
+
+
+def units(text, fill, box, height=None):
+    """Der Text in Stücken ("|") und zu jedem der Rahmen seiner Füllung: geteilt wird an den größten Lücken. Mit height
+    bekommen alle Stücke diese Höhe um die gemeinsame Mitte (Ziffern eines Satzes, die gleich groß sein müssen)."""
+    x0, y0, x1, y1 = box
+    parts = [t.strip() for t in text.split('|')]
+    cols = columns(fill[y0:y1, x0:x1])
+    if len(cols) < len(parts):
+        return None, None
+    cuts = sorted(sorted(range(len(cols) - 1), key=lambda i: cols[i][1] - cols[i + 1][0])[:len(parts) - 1])
+    boxes, start = [], 0
+    for end in cuts + [len(cols) - 1]:
+        cx0, cx1 = cols[start][0], cols[end][1]
+        rows = np.where(fill[y0:y1, x0 + cx0:x0 + cx1].any(axis=1))[0]
+        boxes.append((x0 + cx0, y0 + rows[0], x0 + cx1, y0 + rows[-1] + 1))
+        start = end + 1
+    if height:
+        middle = float(np.median([(b[1] + b[3]) / 2 for b in boxes]))
+        top = int(round(middle - height / 2))
+        boxes = [(b[0], top, b[2], top + height) for b in boxes]
+    return boxes, parts
+
+
 def pick_font(item, boxes, texts, fill):
-    names = [item['font']] if item.get('font') else FONTS
+    names = [item['font']] if item.get('font') else item.get('fonts') or FONTS
     best = (-1.0, None)
     for name in names:
-        path = os.path.join(FONT_DIR, name)
-        if not os.path.exists(path):
+        font = load_font(name)
+        if font is None:
             continue
-        font = ImageFont.truetype(path, 200)
         value = cover(font, boxes, texts, fill, item.get('each', 0.3))
         if value > best[0]:
             best = (value, font, name)
@@ -519,6 +562,10 @@ def redraw(name, items, dump, upscaled):
         x0, y0, x1, y1 = item['box']
         fill = np.zeros(a.shape[:2], bool)
         fill[y0:y1, x0:x1] = fill_mask(a, item)[y0:y1, x0:x1]
+        if item.get('circle'):   # Schrift in einem Ring derselben Farbe: nur, was innen liegt
+            cx, cy, r = item['circle']
+            yy, xx = np.mgrid[:a.shape[0], :a.shape[1]]
+            fill &= (xx - cx) ** 2 + (yy - cy) ** 2 < r * r
         if not fill.any():
             print('%s %r: keine Füllung im Bereich' % (name[4:12], item.get('text')))
             continue
@@ -542,6 +589,10 @@ def redraw(name, items, dump, upscaled):
             if edge_width < rings < 7:
                 edge_width = rings
                 edge = dark & (away <= rings + 1.5) & ~fill   # die alte ganz erfassen, damit nichts von ihr stehen bleibt
+        if 'edge' in item:
+            edge_width = item['edge']
+            edge = dark & (cv2.distanceTransform((~fill).astype(np.uint8), cv2.DIST_L2, 3) <= edge_width + 0.5) & ~fill
+            edge_colour = np.median(a[edge], axis=0).astype(np.uint8) if edge.any() else np.array([0, 0, 0, 255], np.uint8)
         # Grund: was im Bereich weder Schrift noch Kontur ist; durchsichtig oder einfarbig, sonst bleibt die Zeile
         box = np.zeros(a.shape[:2], bool)
         box[y0:y1, x0:x1] = True
@@ -552,24 +603,28 @@ def redraw(name, items, dump, upscaled):
             base = np.median(clear, axis=0).astype(np.uint8) if len(clear) else np.zeros(4, np.uint8)
         elif ground[:, :3].astype(np.float32).std(axis=0).max() < 16:
             base = np.median(ground, axis=0).astype(np.uint8)
+        elif item.get('wipe'):
+            base = np.median(ground, axis=0).astype(np.uint8)
+        elif item.get('force'):
+            base = None   # die alte Schrift wird aus dem Grund herausgerechnet
         else:
             print('%s %r: gemusterter Grund, bleibt hochgerechnet' % (name[4:12], item.get('text')))
             continue
         # die Farbe der Füllung: die Pixel, die sich am stärksten von Kontur oder Grund abheben (nicht die Randmischung)
         inks = a[fill]
-        ref = edge_colour if edge_width else (base if base[3] else None)
+        ref = edge_colour if edge_width else (base if base is not None and base[3] else None)
         if ref is not None:
             far = np.abs(inks[:, :3].astype(np.int32) - ref[:3].astype(np.int32)).sum(axis=1)
             colour = np.median(inks[far >= np.percentile(far, 65)], axis=0).astype(np.uint8)
         else:
             shades, counts = np.unique(inks, axis=0, return_counts=True)
             colour = shades[counts.argmax()]
-        if (np.abs(inks[:, :3].astype(np.int32) - colour[:3].astype(np.int32)).max(axis=1) <= 60).mean() < 0.4:
+        if (np.abs(inks[:, :3].astype(np.int32) - colour[:3].astype(np.int32)).max(axis=1) <= 60).mean() < 0.4 and not item.get('force'):
             print('%s %r: Verlauf in der Füllung, bleibt hochgerechnet' % (name[4:12], item.get('text')))
             continue
         if item.get('group') and 'cls' in item:   # Zeilen einer Gruppe in derselben Farbklasse: eine Farbe
             colour = group_colour.setdefault((item['group'], item['cls']), colour)
-        if base[3] == 0:
+        if base is not None and base[3] == 0:
             base[:3] = colour[:3]
 
         layer = np.zeros((a.shape[0] * S, a.shape[1] * S), np.float32)   # die neue Füllung
@@ -586,6 +641,19 @@ def redraw(name, items, dump, upscaled):
                     raise SystemExit('%s %r: %d Ziffern gefunden' % (name, text, len(boxes)))
                 for (gx0, gy0, gx1, gy1), ch in zip(boxes, text):
                     layer[gy0 * S:gy1 * S, gx0 * S:gx1 * S] = seven(ch, (gx1 - gx0) * S, (gy1 - gy0) * S)
+            elif item.get('force'):
+                boxes, texts = units(text, fill, item['box'], item.get('height'))
+                if boxes is None:
+                    print('%s %r: weniger Stücke in der Füllung als im Text, bleibt hochgerechnet' % (name[4:12], text))
+                    continue
+                if item.get('group') and item['group'] in group_font:
+                    item = dict(item, font=group_font[item['group']])
+                value, font, font_name = pick_font(item, boxes, texts, fill)
+                if item.get('group'):
+                    group_font.setdefault(item['group'], font_name)
+                print('%s %-26s %-16s gesetzt Deckung %.2f' % (name[4:12], text[:26], font_name, value))
+                for (gx0, gy0, gx1, gy1), t in zip(boxes, texts):
+                    layer[gy0 * S:gy1 * S, gx0 * S:gx1 * S] = glyph(font, t, ((gx1 - gx0) * S, (gy1 - gy0) * S))
             else:
                 texts = list(text.replace(' ', ''))
                 if len(boxes) != len(texts):   # verschmolzene Zeichen: das Wort als Ganzes in den Rahmen der Füllung
@@ -608,7 +676,18 @@ def redraw(name, items, dump, upscaled):
 
         # die hochgerechnete Schrift samt ihrem Rand weg, dann die neue darüber
         old = cv2.resize(((fill | edge) * 255).astype(np.uint8), (a.shape[1] * S, a.shape[0] * S), interpolation=cv2.INTER_NEAREST)
-        out[cv2.dilate(old, np.ones((2 * S + 1, 2 * S + 1), np.uint8)) > 0] = base
+        old = cv2.dilate(old, np.ones((2 * S + 1, 2 * S + 1), np.uint8))
+        if base is None:
+            m = 6 * S
+            ys, xs = np.where(old > 0)
+            sy, sx = slice(max(0, ys.min() - m), ys.max() + m), slice(max(0, xs.min() - m), xs.max() + m)
+            for c in range(4):
+                out[sy, sx, c] = cv2.inpaint(np.ascontiguousarray(out[sy, sx, c]), old[sy, sx], 2 * S, cv2.INPAINT_TELEA)
+        else:
+            out[old > 0] = base
+            if item.get('wipe'):
+                m = (edge_width + 3) * S if base[3] == 0 else 0   # freistehende Schrift: auch die Reste ihrer alten Kontur
+                out[max(0, y0 * S - m):y1 * S + m, max(0, x0 * S - m):x1 * S + m] = base
         pad = (edge_width + 1) * S
         region_box = (max(0, y0 * S - pad), min(out.shape[0], y1 * S + pad), max(0, x0 * S - pad), min(out.shape[1], x1 * S + pad))
         paint(out, layer[region_box[0]:region_box[1], region_box[2]:region_box[3]], region_box, colour, edge_colour, edge_width)

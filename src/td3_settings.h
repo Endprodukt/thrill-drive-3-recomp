@@ -163,10 +163,16 @@ namespace td3
         ControlSettings controls;
         FfbSettings ffb;
 
+        // Native: das Bild des Automaten. NativeHigh: dasselbe Spiel ohne zusätzliche Effekte, nur in hoher Auflösung
+        // und sauber gefiltert. Upgraded: dazu Licht, Wetter und die übrigen Effekte, in drei Stufen nach Leistung.
         enum Preset
         {
-            Original,
-            Modern,
+            Native,
+            NativeHigh,
+            UpgradedLow,
+            UpgradedMedium,
+            UpgradedHigh,
+            PresetCount,
         };
         enum Detail
         {

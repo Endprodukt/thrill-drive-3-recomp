@@ -118,26 +118,29 @@ namespace td3
         template <typename Fn>
         void presetFields(Settings &s, Settings::Preset preset, Fn &&field)
         {
-            const bool modern = preset == Settings::Modern;
-            field(s.internalScale, modern ? 4 : 1);
-            field(s.aspect, modern ? Aspect::Screen : Aspect::Native43);
-            field(s.hud, modern ? HudPlacement::Edges : HudPlacement::Centre);
-            field(s.anisotropy, modern ? 16 : 1);
-            field(s.light, modern ? 100 : 0);
-            field(s.glow, modern ? 100 : 0);
-            field(s.shadows, modern ? 100 : 0);
-            field(s.reflections, modern ? 100 : 0);
-            field(s.colour, modern ? 50 : 0);
-            field(s.smoothEdges, modern);
-            field(s.speedBlur, modern ? 2 : 0);
-            field(s.shadowQuality, 2);
-            field(s.reflectionQuality, 2);
-            field(s.rain, modern ? 2 : 0);
-            field(s.windscreen, modern ? 2 : 0);
-            field(s.wiper, modern ? 2 : 0);
-            field(s.fog, modern ? 2 : 0);
-            field(s.sun, modern ? 2 : 0);
-            field(s.debris, modern ? 2 : 0);
+            const bool native = preset == Settings::Native, upgraded = preset >= Settings::UpgradedLow;
+            const int step = upgraded ? preset - Settings::UpgradedLow : 2; // 0 Low, 1 Medium, 2 High
+            const int some = !upgraded ? 0 : step ? 2 : 1;                  // Wetter und Trümmer: aus, wenig, mittel
+            field(s.internalScale, native ? 1 : step == 0 ? 2 : step == 1 ? 3 : 4);
+            field(s.aspect, native ? Aspect::Native43 : Aspect::Screen);
+            field(s.hud, native ? HudPlacement::Centre : HudPlacement::Edges);
+            field(s.anisotropy, native ? 1 : step == 0 ? 4 : 16);
+            // (Licht, Schatten und Spiegelungen kosten am meisten: erst ab Medium)
+            field(s.light, upgraded && step ? 100 : 0);
+            field(s.shadows, upgraded && step ? 100 : 0);
+            field(s.reflections, upgraded && step ? 100 : 0);
+            field(s.glow, upgraded ? 100 : 0);
+            field(s.colour, upgraded ? 50 : 0);
+            field(s.smoothEdges, !native);
+            field(s.speedBlur, some);
+            field(s.shadowQuality, step == 2 ? 2 : 1);
+            field(s.reflectionQuality, step == 2 ? 2 : 1);
+            field(s.rain, some);
+            field(s.windscreen, some);
+            field(s.wiper, upgraded ? 2 : 0);
+            field(s.fog, some);
+            field(s.sun, some);
+            field(s.debris, some);
         }
     }
 

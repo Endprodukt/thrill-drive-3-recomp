@@ -761,8 +761,8 @@ void Controls::fx_thread_start()
 			if (m_hub.ffb_active())
 			{
 				m_hub.ffb_set_damper(damper * std::min(1.0f, strength));
-				// (a crash shakes hard whatever the overall strength: at 40 % it still comes at 88 %)
-				const float hard = strength > 0 ? 0.8f + 0.2f * std::min(1.0f, strength) : 0.0f;
+				// (a crash follows the overall strength, one and a half times as strong as the rest: at 40 % it comes at 60 %)
+				const float hard = std::min(1.0f, strength * 1.5f);
 				m_hub.ffb_set(std::clamp((out * strength + crash * hard) * direction, -1.0f, 1.0f));
 			}
 			Sleep(4);

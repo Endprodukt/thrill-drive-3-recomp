@@ -107,8 +107,8 @@ namespace td3
         void presetButton(Menu &m, const char *name, Settings::Preset preset, float scale)
         {
             // (das Preset, dem die Einstellungen gerade entsprechen, ist markiert)
-            if (choiceButton(name, m.settings.isPreset(preset), 180 * scale, scale))
-                m.settings.applyPreset(preset), m.dirty = true;
+            if (choiceButton(name, m.settings.isPreset(preset), 150 * scale, scale))
+                m.settings.applyPreset(preset), m.settings.autoDetail = false, m.dirty = true; // chosen by hand
         }
 
         void windowSection(Menu &m)
@@ -168,27 +168,41 @@ namespace td3
         {
             Settings &s = m.settings;
             ImGui::SeparatorText("Presets");
-            presetButton(m, "Original", Settings::Original, scale);
-            ImGui::SameLine();
-            presetButton(m, "Modern", Settings::Modern, scale);
-            help("Original: the cabinet's picture - 4:3 at 640x480, textures sampled as the console does. "
-                 "Modern: the picture as wide as the screen, four times the resolution, the HUD at the screen's edges. "
-                 "Window, monitor and VSync are left alone.");
-
-            ImGui::SeparatorText("Detail");
             const Settings::Detail detail = s.detail();
             {
-                static const char *const names[] = {"Low", "Medium", "High", "Ultra"};
-                for (int i = 0; i < Settings::DetailCount; ++i)
+                struct Choice
+                {
+                    const char *name, *about;
+                };
+                static const Choice choices[Settings::PresetCount] = {
+                    {"Native", "The cabinet's own picture: 4:3 at 640x480, textures sampled as the console does, the HUD where it was, "
+                               "nothing added."},
+                    {"Native High", "The original game with its original graphics and no added effects, only cleaner: four times the "
+                                    "resolution, sharp textures at flat angles, smoothed edges, the picture as wide as the screen."},
+                    {"Upgraded Low", "Adds the new effects that cost little: glow, colour grading, a little rain, drops and wipers on the "
+                                     "windscreen, fog, sun glare, sparks and motion streaks. Twice the resolution. No added light, shadows "
+                                     "or reflections. For graphics built into the processor."},
+                    {"Upgraded Medium", "Everything of Low at full amount, and with it lamps and headlights that light the scene, soft "
+                                        "shadows and reflections on road and bonnet, at low quality. Three times the resolution. For a "
+                                        "mid-range graphics card."},
+                    {"Upgraded High", "All effects at their intended quality and four times the resolution. For a strong graphics card."}};
+                for (int i = 0; i < Settings::PresetCount; ++i)
                 {
                     if (i)
                         ImGui::SameLine();
-                    if (choiceButton(names[i], i == detail, 130 * scale, scale))
-                        s.applyDetail(static_cast<Settings::Detail>(i)), m.dirty = true;
+                    presetButton(m, choices[i].name, static_cast<Settings::Preset>(i), scale);
+                    if (ImGui::IsItemHovered() && ImGui::BeginTooltip())
+                    {
+                        ImGui::PushTextWrapPos(ImGui::GetFontSize() * 26.0f);
+                        ImGui::TextUnformatted(choices[i].about);
+                        ImGui::PopTextWrapPos();
+                        ImGui::EndTooltip();
+                    }
                 }
-                help("How much work the graphics card gets: the internal resolution, texture filtering, light, shadows and reflections "
-                     "and their quality. Low suits graphics built into the processor, Ultra a strong graphics card. Every one of these can "
-                     "also be set by itself further down; then no detail is marked.");
+                help("Native shows the game as the cabinet did. Native High keeps that look at a high resolution. The Upgraded presets add "
+                     "light, weather and the other new effects in three steps of work for the graphics card; the effects need the Vulkan "
+                     "renderer. Hover over a preset to see what it does. Every setting can also be changed by itself further down; then "
+                     "no preset is marked. Window, monitor and VSync are left alone.");
                 const bool vulkan = m.inGame ? m.startedHighResolution && m.startedVulkan : s.highResolution && s.vulkan;
                 ImGui::BeginDisabled(!vulkan);
                 if (edited(m, ImGui::Checkbox("Choose for this computer", &s.autoDetail)) && s.autoDetail)

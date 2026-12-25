@@ -10,8 +10,12 @@ namespace td3
         constexpr float kPi = 3.14159265f;
         constexpr float kSettle = 3.0f; // Sekunden nach dem Finden des Autos, bis Stöße zählen und die Kraft ganz da ist
         constexpr float kGone = 1.0f;   // fehlt das Auto kürzer (ein Bild lang, mitten im Unfall), gilt es nicht als neu gefunden
-        constexpr float kSwing = 0.25f; // so lange drückt das Lenkrad nach einem Unfall in eine Richtung, bevor es umschlägt: ein Schlag, kein Rütteln
+        constexpr float kSwing = 0.4f;  // so lange drückt das Lenkrad nach einem Unfall in eine Richtung, bevor es umschlägt: ein Schlag, kein Rütteln
         constexpr float kSwingPause = 0.5f; // danach zählt so lange kein neuer Stoß
+        // Die Lenkkräfte des Modells reichten bis 1, die des Spiels selbst bis 0,38: bei gleicher Gesamtstärke war das
+        // Lenkrad gut doppelt so schwer. So viel bleibt von Rückstellung, Kurvenkraft, Halten und leichten Berührungen.
+        constexpr float kLevel = 0.5f;
+        constexpr float kFrozen = 0.15f; // steht das fahrende Auto so lange auf der Stelle, zeigt das Spiel einen Unfall
         // Die Welt des Spiels misst etwa in Dezimetern: 1 km/h sind 2.8 Einheiten je Sekunde (Position gegen Tacho)
         constexpr float kUnitsPerMs = 10.0f;
         constexpr float kG = 9.81f;
@@ -59,7 +63,7 @@ namespace td3
         // Motor: das Brummen folgt der Drehzahl (tief genug, dass ein Lenkrad es zeigt); im Stand mit Gas (Start) schüttelt
         // es kräftig, das Drehmoment des Motors kippt das Lenkrad etwas zur Seite, jeder Gasstoß ruckt, am Begrenzer schnarrt es
         m_engineHz = std::clamp(static_cast<float>(t.rpm) / 120.0f, 8.0f, 45.0f);
-        m_engineAmp = m_c.engine * 0.03f * (0.3f + 0.7f * t.revs) + m_c.rev * 0.16f * slow * t.revs * (0.4f + 0.6f * t.throttle);
+        m_engineAmp = m_c.engine * 0.08f * (0.3f + 0.7f * t.revs) + m_c.rev * 0.16f * slow * t.revs * (0.4f + 0.6f * t.throttle);
         m_revPushTarget = m_c.rev * 0.22f * slow * std::max(0.0f, t.revs - 0.1f);
         if (t.revs - m_revs > 0.06f && slow > 0.5f)
             jolt(std::min(1.0f, (t.revs - m_revs) * 3.0f) * 0.35f * m_c.rev, 9, 7);
@@ -72,7 +76,22 @@ namespace td3
         // (die Höhe allein zählt nicht: sie liest sich in einzelnen Bildern als 0, während das Spiel sie schreibt)
         const bool moved = !m_havePrev || t.position[0] != m_pos[0] || t.position[2] != m_pos[2];
         if (!moved)
+        {
+            // Ein schwerer Unfall: das Spiel hält das Auto mitten in der Fahrt an (Tempo und Ort bleiben stehen), zeigt
+            // den Unfall einige Sekunden und setzt es dann zurück auf die Strecke. Berührung oder Tempoverlust meldet es
+            // dabei nicht. Das Lenkrad schlägt hin, zurück und noch einmal hin.
+            if (settled && !m_frozen && t.speed > 25.0f && ++m_still >= 6 && now - m_stepTime > kFrozen && now >= m_quietUntil) // (sechs Bilder: ein Hänger des Rechners ist keiner)
+            {
+                m_frozen = true;
+                m_kick = (m_latTarget > 0.1f ? 1.0f : m_latTarget < -0.1f ? -1.0f : noise() > 0 ? 1.0f : -1.0f) * m_c.collision;
+                m_kickTime = 0;
+                m_kickLength = 3.0f * kSwing;
+                m_latTarget = m_slipTarget = 0;
+            }
             return;
+        }
+        m_frozen = false;
+        m_still = 0;
         // Steht das Auto lange (eine Unfallszene) oder wird es versetzt (zurück auf die Strecke), ist der Unterschied zum
         // letzten Schritt kein Stoß: von vorn anfangen und kurz nichts zählen.
         if (m_havePrev)
@@ -127,7 +146,7 @@ namespace td3
                     strength = m_c.contact; // ein anderes Fahrzeug
                 else if ((t.contact & 3) && !(t.contact & 8) && !sudden)
                     strength = m_c.wall;
-                const float kick = side * hit * strength;
+                const float kick = side * hit * strength * (((t.contact & 8) || sudden) ? 1.0f : kLevel); // ein Streifen schlägt leichter
                 // Das Lenkrad schlägt einmal zur Seite des Aufpralls, einmal zurück und nach einem harten Stoß noch einmal
                 // schwächer hin; dann ist Ruhe. Ein Unfall bremst über viele Schritte, und jeder meldet sich: der laufende
                 // Schlag wird davon höchstens stärker, nicht länger, und beginnt nicht von vorn.
@@ -223,7 +242,7 @@ namespace td3
 
         // Stöße, Schaltschlag, das Kippen des Motors im Stand
         m_revPush = follow(m_revPush, m_revPushTarget, dt, 0.08f);
-        force += m_hold + m_shift + m_revPush;
+        force = (force + m_hold) * kLevel + m_shift + m_revPush;
         m_shift *= std::exp(-22.0f * dt);
         float vib = 0;
         for (Jolt &j : m_jolts)

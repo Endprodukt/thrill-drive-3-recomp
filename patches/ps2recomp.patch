@@ -5078,10 +5078,10 @@ index 0000000..70af30e
 +#endif
 diff --git a/ps2xRuntime/src/lib/gs/gs_hd_vulkan.cpp b/ps2xRuntime/src/lib/gs/gs_hd_vulkan.cpp
 new file mode 100644
-index 0000000..f2ba976
+index 0000000..e2d575e
 --- /dev/null
 +++ b/ps2xRuntime/src/lib/gs/gs_hd_vulkan.cpp
-@@ -0,0 +1,2750 @@
+@@ -0,0 +1,2800 @@
 +#define VK_USE_PLATFORM_WIN32_KHR
 +#define NOMINMAX
 +#define WIN32_LEAN_AND_MEAN
@@ -5197,7 +5197,7 @@ index 0000000..f2ba976
 +    constexpr VkFormat kLightFormat = VK_FORMAT_R16G16B16A16_SFLOAT;
 +    constexpr VkFormat kDistanceFormat = VK_FORMAT_R32_SFLOAT;
 +    constexpr uint32_t kGlowLevels = 6u;
-+    constexpr size_t kLights = 32u;
++    constexpr size_t kLights = 48u;
 +    constexpr float kFocalLength = 312.0f;      // of the race's camera in original pixels, fitted to the right angles of its buildings
 +    constexpr float kDepthPerQ = 167772.16f;    // as in the recorder
 +    constexpr uint32_t kSampleGrid = 16u;       // the colours of a texture kept for its lights, per side
@@ -5384,6 +5384,7 @@ index 0000000..f2ba976
 +    Image distances, light, lightTurn, mirror, sceneColours, glow[kGlowLevels], facts, factsBefore, glassLayer;
 +    std::unordered_map<uint64_t, std::array<uint32_t, kSampleGrid * kSampleGrid>> textureColours;
 +    std::vector<Light> lights;
++    std::vector<Light> lampsBefore, lampsPassed; // the near ones of the picture before, and those the game has dropped since
 +    // Four times the texture, each with other windows lit. For textures with dark windows: what shines in the rain; a: where.
 +    std::unordered_map<uint64_t, Image> litWindows;
 +    std::unordered_map<uint64_t, Image> darkWindows; // for textures with lit windows; a: the ones to switch off
@@ -6974,6 +6975,25 @@ index 0000000..f2ba976
 +        const GSHdVertex &a = frame.vertices[op.firstVertex + i], &d = frame.vertices[op.firstVertex + i + 5u];
 +        const float size = std::max(std::fabs(d.x - a.x), std::fabs(d.y - a.y));
 +        const float shade = static_cast<float>(a.rgba[3]) / 128.0f;
++        // A car in the traffic with its headlights off has their glows all the same, without size and transparent (warm
++        // white; the tail lights are red and always on). In rain, fog and the dark such a car is hardly to be seen coming:
++        // it gets lights of its own there. The negative reach tells the shader to leave them out by day.
++        if (a.q == 1.0f && a.z > 0.0f && size == 0.0f && a.rgba[3] == 0u && a.rgba[2] != 0u && a.rgba[1] > a.rgba[2] && a.rgba[1] * 2u > a.rgba[0])
++        {
++            const float distance = kDepthPerQ / a.z;
++            if (distance > 40.0f && distance < 2500.0f)
++            {
++                Light lamp{};
++                lamp.place[0] = (a.x - 320.0f) / kFocalLength * distance;
++                lamp.place[1] = (a.y - 240.0f) / kFocalLength * distance;
++                lamp.place[2] = distance;
++                lamp.place[3] = -120.0f;
++                lamp.colour[0] = 0.40f, lamp.colour[1] = 0.38f, lamp.colour[2] = 0.31f;
++                lamp.colour[3] = std::clamp(30.0f / distance * kFocalLength, 4.0f, 60.0f);
++                lights.push_back(lamp);
++            }
++            continue;
++        }
 +        if (a.q != 1.0f || a.z < 60.0f || size > 240.0f || shade <= 0.0f || (a.rgba[0] | a.rgba[1] | a.rgba[2]) == 0u)
 +            continue;
 +        // The brightest part of what the rectangle shows of its texture.
@@ -7230,7 +7250,28 @@ index 0000000..f2ba976
 +    {
 +        mistWay = std::fmod(mistWay + speed, 8192.0f);
 +        MoveDebris();
++        // The game stops drawing a lamp's glow once it leaves the picture, overhead or to the side, while its light still
++        // lies on the road ahead: the pool would go out from one picture to the next. Such a lamp stays where it was and
++        // falls behind with the road.
++        constexpr float kNear = 320.0f, kSame = 40.0f, kGone = -220.0f;
++        const auto same = [&](const Light &a, const Light &b)
++        { return std::fabs(a.place[0] - b.place[0]) + std::fabs(a.place[1] - b.place[1]) + std::fabs(a.place[2] - b.place[2]) < kSame; };
++        for (Light &lamp : lampsBefore)
++            lamp.place[2] -= speed;
++        for (Light &lamp : lampsPassed)
++            lamp.place[2] -= speed;
++        for (const Light &lamp : lampsBefore)
++            if (std::none_of(lights.begin(), lights.end(), [&](const Light &now) { return same(lamp, now); }) &&
++                std::none_of(lampsPassed.begin(), lampsPassed.end(), [&](const Light &passed) { return same(lamp, passed); }))
++                lampsPassed.push_back(lamp);
++        std::erase_if(lampsPassed, [&](const Light &passed)
++                      { return passed.place[2] < kGone || speed <= 0.0f || std::any_of(lights.begin(), lights.end(), [&](const Light &now) { return same(passed, now); }); });
++        lampsBefore.clear();
++        for (const Light &lamp : lights)
++            if (lamp.place[2] < kNear)
++                lampsBefore.push_back(lamp);
 +    }
++    lights.insert(lights.end(), lampsPassed.begin(), lampsPassed.end());
 +    const Headlights ownCar = insideCar ? Headlights{{0.0f, 5.0f, 20.0f}, 0.0f, 7.0f} : carAhead;
 +    // From the car's frame into the view's.
 +    const auto seen = [&](const float *p, float *out)
@@ -7270,11 +7311,20 @@ index 0000000..f2ba976
 +        const uint32_t glassDivide = std::max(1u, scale / 2u);
 +        glassLayer = MakeImage(target.width / glassDivide, target.height / glassDivide, 1, kColorFormat, usage, VK_IMAGE_ASPECT_COLOR_BIT);
 +    }
-+    // The strongest on the picture, should there be more than the shader takes.
-+    std::sort(lights.begin(), lights.end(), [](const Light &a, const Light &b)
-+              { return (a.colour[0] + a.colour[1] + a.colour[2]) * std::fabs(a.colour[3]) > (b.colour[0] + b.colour[1] + b.colour[2]) * std::fabs(b.colour[3]); });
++    // The strongest on the picture, should there be more than the shader takes; a lamp close by counts for more, its pool
++    // on the road is what one looks at. In fog a street has a hundred of them, and one dropping out would switch its pool
++    // off from one picture to the next: the last ones fade towards the end of the list instead.
++    const auto weight = [](const Light &l)
++    { return (l.colour[0] + l.colour[1] + l.colour[2]) * std::fabs(l.colour[3]) * (1.0f + 300.0f / (std::max(l.place[2], 0.0f) + 30.0f)); };
++    std::sort(lights.begin(), lights.end(), [&](const Light &a, const Light &b) { return weight(a) > weight(b); });
 +    if (lights.size() > kLights)
++    {
 +        lights.resize(kLights);
++        constexpr size_t kFading = kLights / 3u;
++        for (size_t i = kLights - kFading; i < kLights; ++i)
++            for (int k = 0; k < 3; ++k)
++                lights[i].colour[k] *= static_cast<float>(kLights - i) / static_cast<float>(kFading + 1u);
++    }
 +
 +    const auto push = [&](const Image &from, const Image &low, int32_t axis)
 +    {
@@ -7288,7 +7338,7 @@ index 0000000..f2ba976
 +        p.texel[2] = 1.0f / static_cast<float>(low.width);
 +        p.texel[3] = 1.0f / static_cast<float>(low.height);
 +        p.amount[0] = effects.light;
-+        p.amount[1] = effects.glow;
++        p.amount[1] = effects.glow * 0.7f; // (full strength bloomed too much)
 +        p.amount[2] = effects.shadows;
 +        p.amount[3] = effects.colour;
 +        p.mode[0] = static_cast<int32_t>(lights.size());
@@ -8031,10 +8081,10 @@ index 0000000..70d6bb9
 +}
 diff --git a/ps2xRuntime/src/lib/gs/shaders/gs_effects.frag b/ps2xRuntime/src/lib/gs/shaders/gs_effects.frag
 new file mode 100644
-index 0000000..c94575b
+index 0000000..3c777a3
 --- /dev/null
 +++ b/ps2xRuntime/src/lib/gs/shaders/gs_effects.frag
-@@ -0,0 +1,859 @@
+@@ -0,0 +1,888 @@
 +#version 450
 +// The passes of the effects stage, one per value of PASS. They run when a 3D scene is complete, before the 2D overlay.
 +#define PASS_DEPTH 0   // distance along the view axis, at low resolution
@@ -8205,7 +8255,7 @@ index 0000000..c94575b
 +        }
 +        sum += lights[i].colour.rgb * air * (1.0 - smoothstep(500.0, 900.0, at.z));
 +    }
-+    return sum * thick * 0.18 * pc.amount.x;
++    return sum * thick * 0.12 * pc.amount.x;
 +}
 +
 +// What PASS_FACTS has worked out, in uFourth: 0 how dark the scene is, 1 the sun, 2 its colour, from 3 how much of every lamp shows.
@@ -8301,7 +8351,7 @@ index 0000000..c94575b
 +                continue;
 +            float window = 1.0 - d2 / reach2, near = reach2 * 0.06;
 +            float facing = clamp(dot(v, n) / sqrt(d2 + 0.01) * 0.8 + 0.2, 0.0, 1.0);
-+            light += lamp.colour.rgb * (1.0 + 2.0 * pc.more.y) * fact(3 + i).r * (facing * window * window * near / (d2 + near));
++            light += lamp.colour.rgb * (0.65 + 1.3 * pc.more.y) * fact(3 + i).r * (facing * window * window * near / (d2 + near));
 +        }
 +    }
 +    oColor = vec4(light * fade, 1.0 - shut * fade);
@@ -8374,8 +8424,10 @@ index 0000000..c94575b
 +        for (int i = 0; i < pc.mode.x; ++i)
 +        {
 +            vec3 at = lights[i].place.xyz;
++            if (at.z < 1.0) // a lamp already passed still lights the road, but has no place on the picture
++                continue;
 +            vec2 off = (at.xy / at.z * pc.view.w + vec2(320.0, 240.0) - pixel) / max(abs(lights[i].colour.w) * 0.3, 1.0);
-+            c += lights[i].colour.rgb * exp(-dot(off, off)) * 0.25 * (1.0 + 2.0 * pc.more.y) * fact(3 + i).r;
++            c += lights[i].colour.rgb * exp(-dot(off, off)) * 0.17 * (1.0 + 2.0 * pc.more.y) * fact(3 + i).r;
 +        }
 +        c += beams(w);
 +    }
@@ -8407,9 +8459,30 @@ index 0000000..c94575b
 +{
 +    oColor = vec4(0.0);
 +    float w = texture(uFirst, vUv).r;
-+    if (w < 12.0 || w > kEffectsEnd) // nearer is the player's own car
++    if (w > kEffectsEnd)
 +        return;
 +    vec3 p = placeOf(vUv, w), n = normalAt(vUv, p);
++    if (w < 12.0) // nearer is the player's own car
++    {
++        // Its bonnet, seen from the seat: the paint shows what lies ahead, the more the flatter one looks along it.
++        float up = smoothstep(0.35, 0.75, -n.y);
++        if (pc.more.z <= 0.0 || up <= 0.0)
++            return;
++        vec3 eye = normalize(p);
++        float rough = noise(gl_FragCoord.xy) - 0.5;
++        n = normalize(mix(vec3(0.0, -1.0, 0.0), n, 0.5) + vec3(rough * 0.02, 0.0, rough * 0.02));
++        vec3 way = reflect(eye, n);
++        if (way.z <= 0.05)
++            return;
++        vec2 found = uvOf(way.xy / way.z * pc.view.w + vec2(320.0, 240.0));
++        if (found.x < 0.0 || found.x > 1.0 || found.y < 0.0 || found.y > 1.0 || textureLod(uFirst, found, 0.0).r < 12.0)
++            return;
++        vec2 edge = min(found, 1.0 - found) * vec2(12.0, 25.0);
++        float strength = (0.10 + 0.45 * pow(1.0 - clamp(-dot(eye, n), 0.0, 1.0), 3.0)) * up * clamp(min(edge.x, edge.y), 0.0, 1.0) * min(pc.more.x, 1.3);
++        vec3 c = textureLod(uSecond, found, 0.0).rgb;
++        oColor = vec4(c * (1.0 + lampIn(c) * 3.0 * pc.more.y) * strength, strength * 0.4); // the paint keeps most of its colour
++        return;
++    }
 +    float level = smoothstep(0.93, 0.985, -n.y); // the picture's y points down, and the camera hardly tilts
 +    if (level <= 0.0)
 +        return;
@@ -8496,6 +8569,12 @@ index 0000000..c94575b
 +    // Darkness and sun come from a few samples of the picture, and a house or a post passing one of them would switch
 +    // the headlights or the sun's sheen on the road for a single picture: they follow over about a quarter of a second.
 +    vec4 before = texelFetch(uThird, ivec2(i, 0), 0);
++    // The lights given to cars driving without any: only where one would switch them on.
++    if (i >= 3 && i - 3 < pc.mode.x && lights[i - 3].place.w < 0.0)
++    {
++        float dark = texelFetch(uThird, ivec2(0, 0), 0).r;
++        oColor *= max(max(pc.more.y, isnan(dark) ? 0.0 : clamp(dark, 0.0, 1.0)), smoothstep(0.10, 0.30, pc.air.x));
++    }
 +    if (i < 3 && !any(isnan(before)) && !any(isinf(before)))
 +        oColor = mix(clamp(before, 0.0, 4.0), oColor, 0.2);
 +}

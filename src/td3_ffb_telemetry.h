@@ -49,12 +49,12 @@ namespace td3
         float kickLeft() const { return m_kickTime < m_kickLength ? 1.0f : 0.0f; }
 
         FfbTelemetryConfig m_c;
-        bool m_valid = false, m_havePrev = false;
+        bool m_valid = false, m_havePrev = false, m_frozen = false; // m_frozen: das Spiel hält das Auto an (Unfall)
         float m_steer = 0;
         // der letzte Physikschritt des Spiels (30 je Sekunde; dazwischen stehen die Werte)
         double m_stepTime = 0;
         float m_pos[3]{}, m_vel[2]{}, m_prevSpeed = 0, m_heading = 0, m_susp = 0, m_dsusp = 0;
-        int m_gear = 0, m_contact = 0;
+        int m_gear = 0, m_contact = 0, m_still = 0; // m_still: Bilder, in denen das fahrende Auto auf der Stelle steht
         // was step() glättet oder ausklingen lässt
         float m_speedN = 0, m_slipTarget = 0, m_slip = 0, m_latTarget = 0, m_lat = 0, m_light = 0, m_lightTarget = 0;
         float m_crash = 0;
