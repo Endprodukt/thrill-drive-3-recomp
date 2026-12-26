@@ -1,4 +1,4 @@
-// Die Seiten mit den Einstellungen (Dear ImGui): das Fenster des Launchers und das Esc-Menü im Spiel zeichnen dieselben.
+// Die Seiten mit den Einstellungen (Dear ImGui): das Fenster des Launchers und das Menü im Spiel zeichnen dieselben.
 #pragma once
 
 #include "td3_controls_page.h"
@@ -56,6 +56,24 @@ namespace td3
         bool save();
         // Navigation und Seite, füllt das aktuelle ImGui-Fenster
         void draw(float scale, uint64_t logo = 0, float logoAspect = 1.0f);
+
+        // Das Menü im Spiel, für Gamepad und Sofa: eine Tafel am rechten Rand (td3_console_ui.h)
+        struct Panel
+        {
+            bool inPage = false, leaving = false; // eine Seite statt der Liste; die Frage vor dem Beenden
+            bool fresh = true;                    // gerade geöffnet: der Zeiger beginnt oben
+            int focusNext = 1;                    // im nächsten Bild den Zeiger setzen: 1 Liste, 2 Seite, 3 Frage
+            int quiet = 3;                        // so viele Bilder lang ist ein neuer Platz des Zeigers kein Schritt
+            unsigned lastLine = 0;
+            float width = 0, in = 0, pageIn = 1;
+            int videoPart = 0;
+        } panel;
+        void openPanel();
+        bool panelBack(); // Zurück-Taste; false: das Menü schließt
+        void drawPanel(float scale, uint64_t logo, float logoAspect);
+
+    private:
+        void drawPage(float scale);
     };
 
     void applyMenuStyle(float scale);

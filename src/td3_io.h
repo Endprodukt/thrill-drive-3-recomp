@@ -9,8 +9,10 @@ namespace td3
     {
         bool coin = false, start = false, service = false, test = false, belt = false, gearUp = false, gearDown = false;
         float steer = 0, accel = 0, brake = 0; // -1 links .. +1 rechts, 0..1
+        bool beltAlways = false; // Gurt immer angelegt, die Taste tut nichts
     };
     void setCabinetState(const CabinetState &state);
+    bool beltFastened();
 
     // Kraftbefehl des Spiels ans Lenkrad (0x0120): Drehmoment (positiv nach rechts), Stärke und Dauer der Vibration,
     // Dämpfung. ageMs: wie lange der letzte Befehl her ist.

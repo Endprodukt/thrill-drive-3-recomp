@@ -1,4 +1,4 @@
 // Symbol und Logo des Launchers
 GLFW_ICON ICON "../src/td3_icon.ico"
-LOGO RCDATA "logo.png"
+LOGO RCDATA "../src/td3_logo.png"
 LOADING RCDATA "../src/td3_loading.png"

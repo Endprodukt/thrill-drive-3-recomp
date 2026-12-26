@@ -1,5 +1,6 @@
 // Fenster, Renderer und Pause-Menü des Spiels nach den Einstellungen des Spielers.
 #include "td3_menu.h"
+#include "td3_console_ui.h"
 #include "td3_io.h"
 #include "td3_link.h"
 #include "td3_telemetry.h"
@@ -7,6 +8,7 @@
 #include "td3_room.h"
 #include "td3_achievements.h"
 #include "td3_textures.h"
+#include "td3_traffic.h"
 
 #include "ps2_runtime.h"
 #include "runtime/ps2_host_video.h"
@@ -52,13 +54,14 @@ namespace
         {
             m_settings.load(m_menu.iniPath);
             m_settings.apply(video);
+            td3::trafficConfigure(m_settings.earlyTraffic);
             if (m_settings.highResolution)
             {
                 td3::texturesInit();
                 td3::texturesConfigure(m_settings.exportTextures, m_settings.texturePacks);
             }
             video.hudAreas = {std::begin(kHudAreas), std::end(kHudAreas)};
-            m_menu.inGame = true;
+            m_menu.inGame = m_menu.controls.panel = true;
             ps2x_spu2_keyon_hook = [](uint32_t, uint32_t, uint32_t startAddress) { td3::Controls::ffb_sound(startAddress); };
             m_menu.configPath = td3::gameConfigPath();
             m_menu.page = td3::Menu::Video;
@@ -181,23 +184,22 @@ namespace
                 m_settings.readGameConfig(td3::gameConfigPath()); // im Testmenü gespeichert: das Pause-Menü zeigt dieselben Werte
             const bool quitKey = m_controls.action_active("quit"), quitPressed = quitKey && !m_quitHeld;
             m_quitHeld = quitKey;
-            if (quitPressed && !m_menu.busy)
-            {
-                if (m_menu.dirty)
-                    m_menu.save();
-                runtime.requestStop();
-            }
+            if (quitPressed && !m_open)
+                runtime.requestStop(); // (im Menü führt die Taste zurück)
             const bool menuKey = m_controls.action_active("menu"), menuPressed = menuKey && !m_menuHeld;
             m_menuHeld = menuKey;
-            const bool back = m_open && m_controls.menu_nav().back, backPressed = back && !m_backHeld;
+            const bool back = m_open && m_controls.menu_nav().back, backPressed = (back && !m_backHeld) || quitPressed;
             m_backHeld = back;
-            if ((menuPressed || backPressed) && !m_menu.busy)
+            if (m_open || menuPressed)
+                td3::console::setSound(m_settings.sound && m_settings.menuSounds ? m_settings.volume : 0);
+            if (!m_open && menuPressed)
             {
-                m_open = !m_open;
+                m_open = true;
                 m_menu.status.clear();
-                if (!m_open && m_menu.dirty)
-                    m_menu.save();
+                m_menu.openPanel();
             }
+            else if (m_open && !m_menu.busy && (menuPressed || (backPressed && !m_menu.panelBack())))
+                closeMenu();
             if (!m_open)
             {
                 video.hd.effects.wiperPreview = false; // nur zum Einrichten im Menü
@@ -206,7 +208,8 @@ namespace
             }
 
             const float width = static_cast<float>(GetRenderWidth()), height = static_cast<float>(GetRenderHeight());
-            const float scale = std::min(std::max(1.0f, GetWindowScaleDPI().y), std::max(0.75f, height / 640.0f));
+            // nach der Höhe des Bilds, damit es auch vom Sofa aus zu lesen ist: 600 Zeilen im Maß des Menüs
+            const float scale = std::max(0.5f, std::round(std::min(height / 600.0f, width / 960.0f) * 20.0f) / 20.0f);
             const ImGuiStyle previous = ImGui::GetStyle();
             td3::applyMenuStyle(scale);
             ImGuiIO &io = ImGui::GetIO();
@@ -216,25 +219,23 @@ namespace
 
             td3::feed_nav(m_menu.controls);
             ps2UiBegin();
-            ImGui::PushFont(m_font, kFontSize * scale);
-            ImGui::GetBackgroundDrawList()->AddRectFilled(ImVec2(0, 0), ImVec2(width, height), IM_COL32(6, 8, 12, 150));
-            const ImVec2 size(std::min(width, 1120.0f * scale), std::min(height, 760.0f * scale));
-            ImGui::SetNextWindowPos(ImVec2((width - size.x) * 0.5f, (height - size.y) * 0.5f));
-            ImGui::SetNextWindowSize(size);
-            ImGui::Begin("##game_menu", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings);
+            ImGui::PushFont(m_menuFont ? m_menuFont : m_font, kFontSize * scale);
+            td3::console::headSize = 32.0f * scale;
+            if (!m_logo)
+                m_logo = loadPicture(L"LOGO", m_logoShape);
             if (m_menu.startedHighResolution)
             {
                 const td3::TextureStats stats = td3::textureStats();
                 m_menu.texturesInfo = std::to_string(stats.packPictures) + " pictures in textures\\replace, " + std::to_string(stats.replaced) +
                                       " of them drawn so far. Exported: " + std::to_string(stats.exported) + " now, " + std::to_string(stats.known) + " in textures\\dump.";
             }
-            m_menu.draw(scale);
-            ImGui::End();
+            m_menu.drawPanel(scale, m_logo, m_logoShape);
             ImGui::PopFont();
             ps2UiEnd();
             ImGui::GetStyle() = previous;
 
             m_settings.apply(video);
+            td3::trafficConfigure(m_settings.earlyTraffic);
             td3::texturesConfigure(m_settings.exportTextures, m_settings.texturePacks);
             if (m_menu.rescanTextures)
             {
@@ -243,12 +244,10 @@ namespace
             }
             if (m_menu.resume || m_menu.quit)
             {
-                if (m_menu.dirty)
-                    m_menu.save();
                 if (m_menu.quit)
                     runtime.requestStop();
                 m_menu.resume = m_menu.quit = false;
-                m_open = false;
+                closeMenu();
             }
             return m_open;
         }
@@ -260,6 +259,15 @@ namespace
         }
 
     private:
+        void closeMenu()
+        {
+            if (m_menu.dirty)
+                m_menu.save();
+            m_settings.wiperPreview = false;
+            m_open = false;
+            m_startHeld = true;
+        }
+
         // Das Spiel ist da, sobald sein Vorspann das Konami-Logo zeigt (openProcTitle_ProgLogo). Meldet der Systemtest einen
         // Fehler oder ruft jemand das Testmenü auf, kommt er nie dorthin; dann gibt die Zeit oder die Taste das Bild frei.
         bool gameShown(PS2Runtime &runtime)
@@ -550,19 +558,23 @@ namespace
             });
         }
 
+        static uint64_t loadPicture(const wchar_t *resource, float &shape)
+        {
+            const auto data = td3::exeResource(resource);
+            if (data.empty())
+                return 0;
+            Image image = LoadImageFromMemory(".png", data.data(), static_cast<int>(data.size()));
+            ImageFormat(&image, PIXELFORMAT_UNCOMPRESSED_R8G8B8A8);
+            const uint64_t picture = ps2UiPicture(static_cast<const uint8_t *>(image.data), image.width, image.height);
+            shape = static_cast<float>(image.width) / static_cast<float>(image.height);
+            UnloadImage(image);
+            return picture;
+        }
+
         void drawLoading()
         {
             if (!m_picture)
-            {
-                if (const auto data = td3::exeResource(L"LOADING"); !data.empty())
-                {
-                    Image image = LoadImageFromMemory(".png", data.data(), static_cast<int>(data.size()));
-                    ImageFormat(&image, PIXELFORMAT_UNCOMPRESSED_R8G8B8A8);
-                    m_picture = ps2UiPicture(static_cast<const uint8_t *>(image.data), image.width, image.height);
-                    m_pictureShape = static_cast<float>(image.width) / static_cast<float>(image.height);
-                    UnloadImage(image);
-                }
-            }
+                m_picture = loadPicture(L"LOADING", m_pictureShape);
             const float width = static_cast<float>(GetRenderWidth()), height = static_cast<float>(GetRenderHeight());
             loadFont();
             ps2UiBegin();
@@ -577,6 +589,11 @@ namespace
         {
             if (!m_font && FileExists(kFont))
                 m_font = ImGui::GetIO().Fonts->AddFontFromFileTTF(kFont, kFontSize);
+            // Das Menü: kräftigere Buchstaben, die Titel fett und schräg
+            if (!m_menuFont && FileExists(kMenuFont))
+                m_menuFont = ImGui::GetIO().Fonts->AddFontFromFileTTF(kMenuFont, kFontSize);
+            if (!td3::console::head && FileExists(kHeadFont))
+                td3::console::head = ImGui::GetIO().Fonts->AddFontFromFileTTF(kHeadFont, 32.0f);
         }
 
         // Geräte lesen, dem Spiel melden, was gedrückt ist, und seine Kraft ans Lenkrad geben
@@ -602,7 +619,8 @@ namespace
             td3::CabinetInputs in;
             m_controls.update(in, IsWindowFocused() || m_controls.key_source, ps2UiFrameTime(), m_open);
             const bool alt = IsKeyDown(KEY_LEFT_ALT) || IsKeyDown(KEY_RIGHT_ALT); // Alt+Enter wechselt ins Vollbild
-            td3::CabinetState state{in.coin, in.start && !alt, in.service, in.test, in.belt, in.gearUp, in.gearDown, in.steer, in.accel, in.brake};
+            m_startHeld = m_startHeld && in.start; // (was das Menü schloss, startet nicht auch noch das Spiel)
+            td3::CabinetState state{in.coin, in.start && !alt && !m_startHeld, in.service, in.test, in.belt, in.gearUp, in.gearDown, in.steer, in.accel, in.brake, m_settings.beltAlways};
             if (m_open)
                 state = {};
             td3::setCabinetState(state);
@@ -676,15 +694,16 @@ namespace
 
         static constexpr int64_t kForceTimeout = 1500; // ms, das Testmenü schickt nur einen Befehl je Sekunde; danach steht das Spiel, und das Lenkrad wird losgelassen
         static constexpr const char *kFont = "C:/Windows/Fonts/segoeui.ttf";
+        static constexpr const char *kMenuFont = "C:/Windows/Fonts/seguisb.ttf", *kHeadFont = "C:/Windows/Fonts/seguibli.ttf";
         static constexpr float kFontSize = 16.0f;
         td3::Settings m_settings;
         td3::InputHub m_hub;
         td3::Controls m_controls{m_settings, m_hub};
         td3::Menu m_menu{m_settings, td3::settingsPath(), m_hub, m_controls};
-        bool m_inputStarted = false, m_menuHeld = false, m_backHeld = false, m_quitHeld = false;
+        bool m_inputStarted = false, m_menuHeld = false, m_backHeld = false, m_quitHeld = false, m_startHeld = false;
         bool m_ffbEnabled = true;
         std::string m_ffbDevice, m_steer; // womit die Kraftausgabe zuletzt gestartet wurde
-        ImFont *m_font = nullptr;
+        ImFont *m_font = nullptr, *m_menuFont = nullptr;
         bool m_open = false;
 
         static constexpr uint32_t kOpeningState = 0x1ee9538, kOpeningLogo = 6, kLogoStep = 20;
@@ -727,6 +746,8 @@ namespace
         double m_nextShot = 0.0;
         uint64_t m_picture = 0; // das Ladebild
         float m_pictureShape = 1.0f;
+        uint64_t m_logo = 0; // im Menü
+        float m_logoShape = 1.0f;
     };
 
     HostUi g_hostUi;

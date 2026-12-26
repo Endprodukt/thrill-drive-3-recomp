@@ -1,4 +1,4 @@
-<p align="center"><img src="launcher/logo.png" alt="Thrill Drive 3 Recomp" width="460"></p>
+<p align="center"><img src="src/td3_logo.png" alt="Thrill Drive 3 Recomp" width="460"></p>
 
 # Thrill Drive 3 Recomp
 

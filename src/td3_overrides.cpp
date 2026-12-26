@@ -8,6 +8,7 @@
 #include "td3_io.h"
 #include "td3_link.h"
 #include "td3_settings.h"
+#include "td3_traffic.h"
 
 #include <algorithm>
 #include <chrono>
@@ -581,6 +582,16 @@ namespace
         ret(ctx, 0);
     }
 
+    // ---- Gurt ----------------------------------------------------------------------------------
+    // Fragt den Gurt ab. Mit dem DIP-Schalter der Kalibrierung (td3_io.cpp) meldet das Original ihn immer als offen.
+    void beltPoll(uint8_t *rdram, R5900Context *ctx, PS2Runtime *)
+    {
+        constexpr uint32_t kFastened = 0x1EB79DC; // dahinter Fehler, Zähler und Abfragestand
+        const int32_t state[4] = {td3::beltFastened() ? 1 : 0, 0, 0, 0};
+        std::memcpy(ptr(rdram, kFastened), state, sizeof(state));
+        ret(ctx, 0);
+    }
+
     // ---- P2IO ----------------------------------------------------------------------------------
     void p2ioInit(uint8_t *, R5900Context *ctx, PS2Runtime *) { ret(ctx, 0); }
 
@@ -622,9 +633,13 @@ namespace
     void apply(PS2Runtime &rt)
     {
         std::setvbuf(stdout, nullptr, _IONBF, 0);
+        // Lädt das Spiel ein Streckenstück oder baut es ein neues Auto auf (Polizei), rechnet es rund sieben Bilder
+        // PS2-Zeit am Stück. So passt das in ein Bild. Bildtakt, Zeitgeber und Ton laufen unverändert.
+        rt.eeScheduler().setGuestSpeed(8);
         g_entry = rt.lookupFunction(kEntry);
         rt.replaceFunction(kEntry, entry);
         startThreadMonitor(rt);
+        td3::installTraffic(rt);
         rt.replaceFunction(0x169118, delayThread);
         rt.replaceFunction(0x16c4a0, rpcLoop);
         rt.replaceFunction(0x180cc0, guestPrintf);
@@ -656,6 +671,7 @@ namespace
         rt.replaceFunction(kNetReceive, netReceive);
 
         rt.replaceFunction(0x38ba40, wheelForceSet);
+        rt.replaceFunction(0x379600, beltPoll);
         rt.replaceFunction(0x301f98, p2ioInit);
         rt.replaceFunction(0x301c40, p2ioCall);
     }

@@ -135,11 +135,14 @@ namespace td3
         bool vsync = true;
         // [audio]
         bool sound = true;
+        bool menuSounds = true; // Töne im Menü des Spiels
         int volume = 100; // Prozent
         int language = 1; // 0 Japanisch, 1 Englisch: Konamis eigene Texte, Bilder und Stimmen; gilt ab dem nächsten Start
         // Einstellungen aus dem Testmenü (config.xml), bei jedem Start eingetragen wie die Sprache
         int difficulty = 3;       // 0..7: 1:EASIEST .. 8:HARDEST, für alle drei Regionen
         bool freePlay = false;
+        bool beltAlways = true;   // Gurt immer angelegt; ohne ihn zieht das Spiel bei Unfällen mehr Kondition ab und verwarnt
+        bool earlyTraffic = true; // Autos weiter weg erscheinen lassen (td3_traffic.h)
         int beltPower = 0;        // 0 aus, 1 schwach, 2 stark (das Spiel: HARD)
         int speedUnit = 0;        // 0 km/h, 1 mph
         int attractSound = 0;     // 0 immer, 1 jede vierte Runde, 2 aus

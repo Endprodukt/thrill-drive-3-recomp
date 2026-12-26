@@ -4,6 +4,7 @@
 // seiner Adresse, jeder mit der Nummer aus dem Raum (TD3_LINK..., td3_host.cpp).
 #include "room_page.h"
 
+#include "td3_console_ui.h"
 #include "td3_room.h"
 #include "td3_waitroom.h"
 
@@ -54,7 +55,7 @@ namespace launcher
         {
             ImGui::TextDisabled("One opens a room and passes on its invite code; the others join; the host starts the game for all.");
             ImGui::SetNextItemWidth(300 * scale);
-            if (ImGui::InputText("Your name", name, sizeof(name)))
+            if (td3::ui::InputText("Your name", name, sizeof(name)))
             {
                 s.playerName = *name ? name : "Player";
                 m.dirty = true;
@@ -69,7 +70,7 @@ namespace launcher
                  "setting below, 5790) and shows the invite code to pass on.");
             ImGui::Spacing();
             ImGui::SetNextItemWidth(300 * scale);
-            ImGui::InputText("Invite code", code, sizeof(code));
+            td3::ui::InputText("Invite code", code, sizeof(code));
             help("The code the host gives you (like K7QF-2M9A-XP3D), or the host's address, also with :port.");
             if (ImGui::Button("Join the room", ImVec2(220 * scale, 0)))
             {

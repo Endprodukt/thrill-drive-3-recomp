@@ -46,10 +46,11 @@ The first start
 
 Keys (defaults, all can be changed in the launcher under Controls)
   5 coin (two coins for a game), Enter or 1 start / view, Up or Left Ctrl accelerate, Down or Left Alt brake,
-  Left / Right steer, E / Q gear up / down, B seat belt, F2 test menu, F3 or 9 service, P pause and options,
-  Esc quit (Controls, Quit game: None turns it off), F11 or Alt+Enter window / fullscreen.
+  Left / Right steer, E / Q gear up / down, B seat belt, F2 test menu, F3 or 9 service, P pause and menu,
+  Esc back in the menu, else quit (Controls, Quit game: None turns it off), F11 or Alt+Enter window / fullscreen.
   Gamepad (Xbox, PlayStation, Switch): left stick steers, RT accelerates, LT brakes, RB / LB gear up / down, Back coin,
-  Start start, Y seat belt, Home options.
+  Start start, Y seat belt, Home menu (D-pad or stick, A select, B back, LB / RB tabs).
+  The seat belt is always fastened, so B and Y do nothing until you turn "Seat belt always fastened" off (Game page).
   Wheels, pedals and shifters: bind them in the launcher under Controls. Calibration inside the game is not needed.
 
 Force feedback

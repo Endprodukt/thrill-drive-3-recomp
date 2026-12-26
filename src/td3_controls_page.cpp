@@ -5,6 +5,7 @@
 #include <windows.h>
 
 #include "td3_controls_page.h"
+#include "td3_console_ui.h"
 
 #include "imgui.h"
 
@@ -20,20 +21,14 @@ namespace {
 
 using Cap = ControlsPage::Cap;
 
-bool edited(ControlsPage &L, bool changed) { if (changed) L.dirty = true; return changed; }
-
-void help(const char *text)
+bool edited(ControlsPage &L, bool changed)
 {
-	ImGui::SameLine();
-	ImGui::TextDisabled("(?)");
-	if (ImGui::IsItemHovered() && ImGui::BeginTooltip())
-	{
-		ImGui::PushTextWrapPos(ImGui::GetFontSize() * 26.0f);
-		ImGui::TextUnformatted(text);
-		ImGui::PopTextWrapPos();
-		ImGui::EndTooltip();
-	}
+	if (changed) L.dirty = true;
+	if (changed && console::on) console::play(console::Sound::Value);
+	return changed;
 }
+
+void help(const char *text) { ui::Help(text); }
 
 double now_sec() { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
 bool escape_down() { return (GetAsyncKeyState(VK_ESCAPE) & 0x8000) != 0; }
@@ -83,6 +78,7 @@ void capture_popup(ControlsPage &L)
 	// (no navigation inside: Enter, Space or the pad's accept are what is being bound, not a press of "Cancel")
 	if (!ImGui::BeginPopupModal("Bind input", nullptr, ImGuiWindowFlags_NoResize | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoNav)) return;
 
+	ImGui::PushTextWrapPos(0.0f);
 	bool analog = L.cap == Cap::Axis;
 	const char *what = L.cap_action.c_str();
 	if (analog)
@@ -100,7 +96,8 @@ void capture_popup(ControlsPage &L)
 	if (L.cap == Cap::Key)
 		ImGui::TextDisabled("Any key, Esc and Enter too. Nothing pressed for %.0f s: nothing changes (%.0f).", limit, std::ceil(std::max(0.0, left)));
 	else
-		ImGui::TextDisabled("Esc cancels; nothing within %.0f s, too (%.0f).", limit, std::ceil(std::max(0.0, left)));
+		ImGui::TextDisabled(analog ? "Esc or B on a gamepad cancels; nothing within %.0f s, too (%.0f)." : "Esc cancels; nothing within %.0f s, too (%.0f).", limit, std::ceil(std::max(0.0, left)));
+	ImGui::PopTextWrapPos();
 	ImGui::Spacing();
 	ImGui::ProgressBar(std::clamp(float((now_sec() - L.cap_started) / limit), 0.0f, 1.0f), ImVec2(-1, 6), "");
 	bool done = ImGui::Button("Cancel", ImVec2(120 * L.scale, 0));   // (the mouse; the popup takes no keys or pad buttons for itself)
@@ -117,6 +114,7 @@ void capture_popup(ControlsPage &L)
 	};
 	if (done) {}
 	else if (L.cap != Cap::Key && escape_down()) done = true;
+	else if (analog && L.ctl.menu_nav(false).back) done = true;
 	else if (L.cap == Cap::Key && now_sec() - L.cap_started > 0.25)
 	{
 		std::string k = L.ctl.poll_capture_key();
@@ -201,30 +199,40 @@ void controls_devices(ControlsPage &L)
 	                   "devices (Fanatec: one steers, the other carries what is plugged into the wheel) is shown with both, told apart by "
 	                   "their axis and button counts. Bind the steering by turning the wheel: the device that moves is taken, and the "
 	                   "motor is found on whichever of the two has it.");
-	if (ImGui::Button("Refresh devices")) restart_input(L);
+	if (ui::Button("Refresh devices")) restart_input(L);
 	ImGui::SetNextItemWidth(260 * L.scale);
-	if (edited(L, ImGui::InputText("Ignore (names, comma separated)", L.ignore_buf, sizeof(L.ignore_buf)))) L.s.controls.ignore_devices = L.ignore_buf;
-	ImGui::SameLine();
-	if (ImGui::Button("Apply")) restart_input(L);
-	if (edited(L, ImGui::Checkbox("Read Switch, PlayStation and other pads through SDL3", &L.s.controls.sdl_gamepads)))
+	if (edited(L, ui::InputText("Ignore (names, comma separated)", L.ignore_buf, sizeof(L.ignore_buf)))) L.s.controls.ignore_devices = L.ignore_buf;
+	ui::SameLine();
+	if (ui::Button("Apply")) restart_input(L);
+	if (edited(L, ui::Checkbox("Read Switch, PlayStation and other pads through SDL3", &L.s.controls.sdl_gamepads)))
 		restart_input(L);
 	help("SDL3 reads the Switch Pro Controller, Joy-Cons, DualShock 4, DualSense, 8BitDo and other pads that Windows reads badly "
 	     "or without rumble, as Xbox pads with rumble. Xbox pads stay with XInput and wheels with DirectInput. Off: those pads "
 	     "through DirectInput, as before.");
-	ImGui::SameLine();
+	ui::SameLine();
 	{
 		const std::string s = L.hub.sdl_status();
 		if (L.s.controls.sdl_gamepads && s.rfind("SDL3 ", 0) != 0) ImGui::TextColored(ImVec4(1.0f, 0.7f, 0.3f, 1.0f), "(%s)", s.c_str());
 		else ImGui::TextDisabled("(%s)", s.c_str());
 	}
-	if (edited(L, ImGui::Checkbox("Lay out known pads as Xbox pads", &L.s.controls.known_pads)))
+	if (edited(L, ui::Checkbox("Lay out known pads as Xbox pads", &L.s.controls.known_pads)))
 		restart_input(L);
 	help("A pad Windows reads as a plain joystick (Logitech, Thrustmaster, 8BitDo and others in their DirectInput mode) is "
 	     "looked up in SDL's list of known pads - about 300 in SDL3.dll, more with the community's gamecontrollerdb.txt put "
 	     "beside the program - and laid out as an Xbox pad: its stick steers and its buttons are the right ones with nothing "
 	     "bound. Needs SDL3. Off: such a pad under its own axis and button numbers, as before (bindings made then need that).");
 
-	if (ImGui::BeginTable("devs", 6, ImGuiTableFlags_RowBg | ImGuiTableFlags_Borders | ImGuiTableFlags_SizingStretchProp))
+	if (console::on)
+		for (int i = 0; i < L.hub.count(); i++)
+		{
+			const DeviceInfo &d = L.hub.info(i);
+			ImGui::PushID(i);
+			const std::string what = std::string(d.backend == Backend::XInput ? "XInput" : d.backend == Backend::SDL ? "SDL3" : "DirectInput") + (d.xbox_layout ? ", Xbox pad" : "") +
+			                         (!d.ffb ? "" : d.backend == Backend::DInput ? ", force feedback" : ", rumble");
+			if (console::row(d.name.c_str(), what.c_str(), L.selected_device == i)) L.selected_device = i;
+			ImGui::PopID();
+		}
+	else if (ImGui::BeginTable("devs", 6, ImGuiTableFlags_RowBg | ImGuiTableFlags_Borders | ImGuiTableFlags_SizingStretchProp))
 	{
 		ImGui::TableSetupColumn("Device", 0, 3.0f);
 		ImGui::TableSetupColumn("API");
@@ -253,7 +261,7 @@ void controls_devices(ControlsPage &L)
 	if (st && L.selected_device < L.hub.count())
 	{
 		const DeviceInfo &d = L.hub.info(L.selected_device);
-		ImGui::SeparatorText("Live input");
+		ui::SeparatorText("Live input");
 		for (size_t a = 0; a < d.axes.size() && a < st->axis.size(); a++)
 		{
 			char lbl[32];
@@ -266,11 +274,55 @@ void controls_devices(ControlsPage &L)
 	}
 }
 
+// (the game's menu) an analog control's line: what it is bound to; accept opens what can be done with it
+void axis_line(ControlsPage &L, const char *action, const char *label, const std::string &text)
+{
+	AxisBinding &b = axis_target(L, action);
+	if (!console::list(label, text.c_str())) return;
+	if (ImGui::Selectable("Bind: move it when asked")) start_capture(L, Cap::Axis, action, true);
+	if (b.bound() && ImGui::Selectable("Clear: every device's default")) { b = AxisBinding{}; L.dirty = true; }
+	ui::EndCombo();
+}
+
+// (the game's menu) the bindings, a line for each action with its buttons and keys; accept opens what can be done with them
+void bindings_lines(ControlsPage &L)
+{
+	ControlSettings &c = L.s.controls;
+	ui::SeparatorText("Wheel, pedals and sticks");
+	ImGui::PushID("axes");   // (an action below may have the same name)
+	axis_line(L, "steer", "Steering", L.ctl.axis_label(c.steer));
+	axis_line(L, "accel", "Accelerator", L.ctl.axis_label(c.accel));
+	axis_line(L, "brake", "Brake", L.ctl.axis_label(c.brake));
+	ImGui::PopID();
+	const char *group = "";
+	for (const ActionInfo &a : action_table())
+	{
+		if (std::string(a.group) != group) { group = a.group; ui::SeparatorText(group); }
+		std::string &pads = c.pad[a.id], &keys = c.key[a.id];
+		std::vector<std::string> pad = split_bindings(pads), key = split_bindings(keys);
+		key.erase(std::remove(key.begin(), key.end(), "NONE"), key.end());
+		std::string text;
+		for (const std::string &one : pad) text += (text.empty() ? "" : ", ") + L.ctl.pad_label(one);
+		for (const std::string &one : key) text += (text.empty() ? "" : ", ") + key_display_name(one);
+		if (!console::list(a.label, text.empty() ? "-" : text.c_str())) continue;
+		if (ImGui::Selectable(pad.empty() ? "Bind a button" : "Bind one more button")) start_capture(L, Cap::Pad, a.id, true, -1);
+		if (ImGui::Selectable(key.empty() ? "Bind a key" : "Bind one more key")) start_capture(L, Cap::Key, a.id, true, -1);
+		for (size_t i = 0; i < pad.size(); i++)
+			if (ImGui::Selectable(("Remove " + L.ctl.pad_label(pad[i]) + "##b" + std::to_string(i)).c_str())) { pad.erase(pad.begin() + i); pads = join_bindings(pad); L.dirty = true; break; }
+		for (size_t i = 0; i < key.size(); i++)
+			if (ImGui::Selectable(("Remove " + key_display_name(key[i]) + "##k" + std::to_string(i)).c_str())) { key.erase(key.begin() + i); keys = key.empty() ? std::string("NONE") : join_bindings(key); L.dirty = true; break; }
+		ui::EndCombo();
+	}
+}
+
 void controls_bindings(ControlsPage &L)
 {
 	ControlSettings &c = L.s.controls;
+	if (console::on) bindings_lines(L);
+	else
 	{
-	ImGui::SeparatorText("Wheel, pedals and sticks");
+	{
+	ui::SeparatorText("Wheel, pedals and sticks");
 	ImGui::TextWrapped("Move the control when asked: the axis and its direction are learnt. A pedal also learns whether it rests at one end "
 	                   "of its axis or at the centre (a combined-pedal axis, where it covers one half). Unbound controls fall back to every "
 	                   "device's default.");
@@ -374,8 +426,9 @@ void controls_bindings(ControlsPage &L)
 		}
 		ImGui::EndTable();
 	}
+	}
 	ImGui::Spacing();
-	if (ImGui::Button("Reset keyboard + buttons to defaults"))
+	if (ui::Button("Reset keyboard + buttons to defaults"))
 	{
 		default_bindings(c);
 		L.dirty = true;
@@ -460,18 +513,27 @@ void response_bar(float v, bool centred, const char *l, const char *mid, const c
 // bound, an Xbox pad's default ('fallback').
 void analog_source(ControlsPage &L, const char *action, const std::string &fallback, bool live)
 {
+	if (console::on)
+	{
+		const AxisBinding &a = axis_target(L, action);
+		ImGui::PushID(action);
+		axis_line(L, action, "Source", a.bound() ? L.ctl.axis_label(a) + (L.ctl.binding_device_present(a.device) ? "" : " - not connected")
+		                                         : live ? fallback.substr(0, fallback.find(" (")) : std::string("none (keyboard only)"));
+		ImGui::PopID();
+		return;
+	}
 	ImGui::PushID(action);
 	AxisBinding &b = axis_target(L, action);
 	ImGui::TextDisabled("Source:");
-	ImGui::SameLine();
+	ui::SameLine();
 	if (b.bound())
 		ImGui::Text("%s%s", L.ctl.axis_label(b).c_str(), L.ctl.binding_device_present(b.device) ? "" : "  - not connected");
 	else ImGui::Text("%s", live ? fallback.c_str() : "none (keyboard only)");
-	ImGui::SameLine();
+	ui::SameLine();
 	if (ImGui::SmallButton("Bind...")) start_capture(L, Cap::Axis, action, true);
 	if (b.bound())
 	{
-		ImGui::SameLine();
+		ui::SameLine();
 		if (ImGui::SmallButton("Clear")) { b = AxisBinding{}; L.dirty = true; }
 	}
 	ImGui::PopID();
@@ -482,7 +544,7 @@ const float kGraphColumn = 32.0f;   // where the graphs stand, in font heights: 
 void analog_steering(ControlsPage &L)
 {
 	ControlSettings &c = L.s.controls;
-	ImGui::SeparatorText("Steering");
+	ui::SeparatorText("Steering");
 	const int src = L.ctl.steer_source();
 	analog_source(L, "steer", "Xbox / PlayStation pad, left stick (the default with nothing bound)", src == kSteerPadStick);
 	// what the graph shows: the source in use, else what is bound (a wheel is known only once it is connected)
@@ -491,48 +553,43 @@ void analog_steering(ControlsPage &L)
 
 	ImGui::BeginGroup();
 	ImGui::SetNextItemWidth(260 * L.scale);
-	edited(L, ImGui::SliderInt("Deadzone", &c.steer_deadzone, 0, 30, "%d%%"));
+	edited(L, ui::SliderInt("Deadzone", &c.steer_deadzone, 0, 30, "%d%%"));
 	help("Around the centre, nothing steers up to this share of the travel (a bound wheel or stick; the unbound Xbox stick has its own 12 %).");
 	ImGui::SetNextItemWidth(260 * L.scale);
-	edited(L, ImGui::SliderInt("Range (full lock at)", &c.steer_range, 20, 200, "%d%%"));
+	edited(L, ui::SliderInt("Range (full lock at)", &c.steer_range, 20, 200, "%d%%"));
 	help("The share of the travel that gives full lock. Lower it if the wheel base turns further than you want to use.");
 	ImGui::Spacing();
 	ImGui::TextDisabled("Controller stick only (a wheel steers 1:1):");
 	static const char *const modes[] = {"Direct: the stick's position is the wheel's", "Relative: the stick turns the wheel"};
 	ImGui::SetNextItemWidth(260 * L.scale);
-	if (ImGui::BeginCombo("Stick steering", modes[c.stick_mode ? 1 : 0]))
-	{
-		for (int i = 0; i < 2; i++)
-			if (ImGui::Selectable(modes[i], c.stick_mode == i)) { c.stick_mode = i; L.dirty = true; }
-		ImGui::EndCombo();
-	}
+	edited(L, ui::Combo("Stick steering", &c.stick_mode, modes, 2));
 	help("For a controller's stick only: a wheel (a driving device to Windows) always steers 1:1.\n\n"
 	     "Direct: push the stick halfway, the wheel turns halfway; let go, it is straight again.\n"
 	     "Relative: the stick turns the wheel, the further the faster; let go, the wheel stays where it is (or goes back "
 	     "at 'Return to centre'). A long bend is one push and let go instead of holding the stick at one angle.");
 	ImGui::SetNextItemWidth(260 * L.scale);
-	edited(L, ImGui::SliderInt("Sensitivity", &c.stick_sensitivity, 10, 300, "%d%%"));
+	edited(L, ui::SliderInt("Sensitivity", &c.stick_sensitivity, 10, 300, "%d%%"));
 	help(c.stick_mode == 1 ? "How fast the wheel turns. 100 %: a full push turns it from straight to full lock in about a quarter second."
 	                       : "How far the wheel turns for a push. 100 %: a full push is full lock; above, full lock comes before the stick's end; "
 	                         "below, the stick never reaches full lock.");
 	ImGui::SetNextItemWidth(260 * L.scale);
-	edited(L, ImGui::SliderInt("Linearity", &c.stick_linearity, 0, 100, "%d%%"));
+	edited(L, ui::SliderInt("Linearity", &c.stick_linearity, 0, 100, "%d%%"));
 	help("100 %: the response grows straight with the push. Lower: small pushes do much less (finer steering on the straight), "
 	     "the full push still does the full amount.");
 	if (c.stick_mode == 0)
 	{
 		ImGui::SetNextItemWidth(260 * L.scale);
-		edited(L, ImGui::SliderInt("Smoothing", &c.stick_smoothing, 0, 300, "%d ms"));
+		edited(L, ui::SliderInt("Smoothing", &c.stick_smoothing, 0, 300, "%d ms"));
 		help("The wheel follows the stick at a limited speed: the time from straight to full lock at a full push. Back towards "
 		     "the centre it is twice as fast. 0: the wheel jumps with the stick, every twitch of the thumb is the wheel's.");
 	}
 	if (c.stick_mode == 1)
 	{
 		ImGui::SetNextItemWidth(260 * L.scale);
-		edited(L, ImGui::SliderInt("Return to centre", &c.stick_return, 0, 300, "%d%%"));
+		edited(L, ui::SliderInt("Return to centre", &c.stick_return, 0, 300, "%d%%"));
 		help("With the stick let go: 0 % - the wheel stays where it is; 100 % - it goes back as fast as a full push turns it.");
 	}
-	if (ImGui::Button("Defaults: Gamepad##steer"))
+	if (ui::Button("Defaults: Gamepad##steer"))
 	{
 		c.steer_deadzone = 3; c.steer_range = 100;
 		c.stick_mode = 0; c.stick_sensitivity = 100; c.stick_return = 0;
@@ -540,8 +597,8 @@ void analog_steering(ControlsPage &L)
 		L.dirty = true;
 	}
 	help("The stick preset for gamepads: finer near the centre, the wheel follows the stick in 70 ms. A wheel is not touched.");
-	ImGui::SameLine();
-	if (ImGui::Button("Linear##steer"))
+	ui::SameLine();
+	if (ui::Button("Linear##steer"))
 	{
 		c.stick_mode = 0; c.stick_sensitivity = 100; c.stick_return = 0; c.stick_linearity = 100; c.stick_smoothing = 0;
 		L.dirty = true;
@@ -549,7 +606,7 @@ void analog_steering(ControlsPage &L)
 	help("The stick's position is the wheel's, straight and at once.");
 	ImGui::EndGroup();
 
-	ImGui::SameLine(ImGui::GetFontSize() * kGraphColumn);
+	if (!console::on) ImGui::SameLine(ImGui::GetFontSize() * kGraphColumn);
 	ImGui::BeginGroup();
 	const bool on = src != kSteerNone;
 	const float raw = on ? L.ctl.steer_raw() : 0.0f;
@@ -582,23 +639,23 @@ void analog_steering(ControlsPage &L)
 void analog_pedal(ControlsPage &L, const char *action, const char *title, AxisBinding &b, int &dz, int &full, int &lin,
                   bool analog, float raw, const char *trigger)
 {
-	ImGui::SeparatorText(title);
+	ui::SeparatorText(title);
 	analog_source(L, action, std::string("Xbox / PlayStation pad, ") + trigger + " (the default with nothing bound)", analog && !b.bound());
 	ImGui::PushID(action);
 	ImGui::BeginGroup();
 	ImGui::SetNextItemWidth(260 * L.scale);
-	edited(L, ImGui::SliderInt("Deadzone (starts at)", &dz, 0, 50, "%d%%"));
+	edited(L, ui::SliderInt("Deadzone (starts at)", &dz, 0, 50, "%d%%"));
 	help("Nothing happens up to this share of the travel: a pedal or trigger that does not rest exactly at zero.");
 	ImGui::SetNextItemWidth(260 * L.scale);
-	edited(L, ImGui::SliderInt("Full at", &full, 50, 100, "%d%%"));
+	edited(L, ui::SliderInt("Full at", &full, 50, 100, "%d%%"));
 	help("From this share of the travel on it is fully pressed: a pedal or trigger that does not reach its end, or for less travel.");
 	ImGui::SetNextItemWidth(260 * L.scale);
-	edited(L, ImGui::SliderInt("Linearity", &lin, 0, 100, "%d%%"));
+	edited(L, ui::SliderInt("Linearity", &lin, 0, 100, "%d%%"));
 	help("100 %: the answer grows straight with the travel. Lower: the first part of the travel does less (finer at the start), "
 	     "the full press still does the full amount.");
-	if (ImGui::Button("Defaults")) { dz = 2; full = 100; lin = 100; L.dirty = true; }
+	if (ui::Button("Defaults")) { dz = 2; full = 100; lin = 100; L.dirty = true; }
 	ImGui::EndGroup();
-	ImGui::SameLine(ImGui::GetFontSize() * kGraphColumn);
+	if (!console::on) ImGui::SameLine(ImGui::GetFontSize() * kGraphColumn);
 	ImGui::BeginGroup();
 	const int d = dz, fu = full, li = lin;
 	response_graph("graph", false, 1.0f, [=](float x) { return pedal_response(x, d, fu, li); }, analog, raw, title, "released", "pressed",
@@ -618,7 +675,7 @@ void controls_analog(ControlsPage &L)
 	analog_steering(L);
 	analog_pedal(L, "accel", "Accelerator", c.accel, c.accel_deadzone, c.accel_full, c.accel_linearity, L.ctl.accel_analog(), L.ctl.accel_raw(), "right trigger");
 	analog_pedal(L, "brake", "Brake", c.brake, c.brake_deadzone, c.brake_full, c.brake_linearity, L.ctl.brake_analog(), L.ctl.brake_raw(), "left trigger");
-	ImGui::SeparatorText("Keyboard");
+	ui::SeparatorText("Keyboard");
 	ImGui::TextWrapped("Keyboard steering and pedals use MAME's analog-input model: each frame a held key adds 'key delta' to an accumulator, "
 	                   "the reported value is the accumulator times 'sensitivity', and a released key returns by 'centre delta' per frame. "
 	                   "");
@@ -627,22 +684,22 @@ void controls_analog(ControlsPage &L)
 	for (Item &it : items)
 	{
 		ImGui::PushID(it.label);
-		ImGui::SeparatorText(it.label);
+		ui::SeparatorText(it.label);
 		ImGui::SetNextItemWidth(260 * L.scale);
-		edited(L, ImGui::SliderInt("Sensitivity", &it.k->sensitivity, 1, 400, "%d%%"));
+		edited(L, ui::SliderInt("Sensitivity", &it.k->sensitivity, 1, 400, "%d%%"));
 		ImGui::SetNextItemWidth(260 * L.scale);
-		edited(L, ImGui::SliderInt("Key delta", &it.k->key_delta, 1, 200));
+		edited(L, ui::SliderInt("Key delta", &it.k->key_delta, 1, 200));
 		ImGui::SetNextItemWidth(260 * L.scale);
-		edited(L, ImGui::SliderInt("Centre delta", &it.k->center_delta, 0, 200));
+		edited(L, ui::SliderInt("Centre delta", &it.k->center_delta, 0, 200));
 		ImGui::PopID();
 	}
-	if (ImGui::Button("Defaults##keys"))
+	if (ui::Button("Defaults##keys"))
 	{
 		{ const ControlSettings d; c.steer_keys = d.steer_keys; c.accel_keys = d.accel_keys; c.brake_keys = d.brake_keys; }
 		L.dirty = true;
 	}
-	edited(L, ImGui::Checkbox("Read keyboard and controllers when the window is in the background", &c.background_input));
-	ImGui::SeparatorText("Monitor (what goes to the game, the keyboard included)");
+	edited(L, ui::Checkbox("Read keyboard and controllers when the window is in the background", &c.background_input));
+	ui::SeparatorText("Monitor (what goes to the game, the keyboard included)");
 	ImGui::ProgressBar((L.ctl.steer_value() + 1) * 0.5f, ImVec2(300 * L.scale, 0), "steer");
 	ImGui::ProgressBar(L.ctl.accel_value(), ImVec2(300 * L.scale, 0), "accelerator");
 	ImGui::ProgressBar(L.ctl.brake_value(), ImVec2(300 * L.scale, 0), "brake");
@@ -653,33 +710,34 @@ void controls_ffb(ControlsPage &L)
 	FfbSettings &f = L.s.ffb;
 	ImGui::TextWrapped("The original's force: the game centres the wheel with a force that grows with the steering, and shakes it in crashes, "
 	                   "hits and on rough ground. It goes to the wheel's motor through DirectInput; the axis is taken from the steering binding.");
-	edited(L, ImGui::Checkbox("Force feedback", &f.enabled));
+	edited(L, ui::Checkbox("Force feedback", &f.enabled));
 	std::string cur = f.device.empty() ? "Auto (steering device, else first wheel with a motor)" : f.device;
-	if (ImGui::BeginCombo("Device", cur.c_str()))
+	if (ui::BeginCombo("Device", cur.c_str()))
 	{
 		if (ImGui::Selectable("Auto (steering device, else first wheel with a motor)", f.device.empty())) { f.device.clear(); L.dirty = true; }
 		for (int i = 0; i < L.hub.count(); i++)
 			if (L.hub.info(i).backend == Backend::DInput && L.hub.info(i).ffb)
 				if (ImGui::Selectable(L.hub.info(i).name.c_str(), f.device == L.hub.info(i).name)) { f.device = L.hub.info(i).name; L.dirty = true; }
-		ImGui::EndCombo();
+		ui::EndCombo();
 	}
 	int tgt = L.ctl.ffb_target_device();
 	ImGui::TextDisabled("Will use: %s", tgt >= 0 ? L.hub.info(tgt).name.c_str() : "no wheel with a motor found");
 	ImGui::SetNextItemWidth(300 * L.scale);
-	edited(L, ImGui::SliderInt("Strength", &f.strength, 0, 300, "%d%%"));
+	edited(L, ui::SliderInt("Strength", &f.strength, 0, 300, "%d%%", 0, 5));
 	help("Of everything sent to the wheel. The wheel's own driver strength still applies on top.");
 	static const char *const models[] = {"Arcade (the game's own force)", "Telemetry (from the car's state)"};
 	ImGui::SetNextItemWidth(300 * L.scale);
-	if (ImGui::Combo("Force model", &f.model, models, 2)) L.dirty = true;
+	edited(L, ui::Combo("Force model", &f.model, models, 2));
 	help("Arcade: the force the cabinet's wheel got. Telemetry: built from the car itself - grip and speed, drifts, the engine, "
 	     "gear changes, hits from walls and other cars with their side, the road under the wheels. Outside a race (menus, attract) "
 	     "the game's own force stays.");
 	if (f.model == 1)
 	{
-		ImGui::SeparatorText("Telemetry effects (100% as designed)");
+		ui::SeparatorText("Telemetry effects (100% as designed)");
 		const auto notch = [&](const char *label, int &v, const char *tip) {
+			if (console::on) { edited(L, ui::SliderInt(label, &v, 0, 200, "%d%%", 0, 5)); help(tip); return; }
 			ImGui::SetNextItemWidth(300 * L.scale);
-			if (ImGui::SliderInt(label, &v, 0, 200, "%d%%"))
+			if (ui::SliderInt(label, &v, 0, 200, "%d%%"))
 			{
 				v = std::clamp((v + 2) / 5 * 5, 0, 200);   // rests in steps of 5
 				L.dirty = true;
@@ -697,7 +755,7 @@ void controls_ffb(ControlsPage &L)
 			}
 			help(tip);
 		};
-		notch("Overall", f.master, "All telemetry effects together. Double-click a slider: back to 100%.");
+		notch("Overall", f.master, console::on ? "All telemetry effects together." : "All telemetry effects together. Double-click a slider: back to 100%.");
 		notch("Self-aligning", f.aligning, "The front wheels' pull back towards where the car travels; grows with the speed.");
 		notch("Cornering load", f.cornering, "The wheel gets heavier with the sideways force in a corner.");
 		notch("Drift (counter-steer)", f.slip, "In a slide the wheel is drawn to the counter-steer: the angle the car slides at.");
@@ -716,9 +774,9 @@ void controls_ffb(ControlsPage &L)
 		notch("Game force outside a race", f.menu, "The game's own force in menus, attract and results.");
 		notch("Menu clicks", f.notches, "Choosing a car or a course: a short click each time the choice moves (with its sound), a short buzz on confirming. Nothing while the game loads.");
 	}
-	edited(L, ImGui::Checkbox("Invert direction", &f.invert));
-	ImGui::SameLine();
-	if (ImGui::Button("Detect direction"))
+	edited(L, ui::Checkbox("Invert direction", &f.invert));
+	ui::SameLine();
+	if (ui::Button("Detect direction"))
 	{
 		bool inv = f.invert;
 		std::string msg;
@@ -726,15 +784,15 @@ void controls_ffb(ControlsPage &L)
 		L.status = msg;
 	}
 	help("Tick \"Invert direction\" if the wheel pulls to the side instead of to the centre. Detect: briefly pushes the wheel and watches which way the steering axis moves, then sets the direction. Keep your hands off the wheel.");
-	if (ImGui::Button("Test wheel (short pulse)", ImVec2(220 * L.scale, 0)))
+	if (ui::Button("Test wheel (short pulse)", ImVec2(220 * L.scale, 0)))
 		L.status = (tgt >= 0 && L.hub.test_pulse(tgt)) ? "Test pulse sent to " + L.hub.info(tgt).name
 		                                               : "No wheel with a motor found.";
-	ImGui::SeparatorText("Gamepad rumble");
-	edited(L, ImGui::Checkbox("Rumble on gamepads (XInput and SDL3)", &f.rumble));
+	ui::SeparatorText("Gamepad rumble");
+	edited(L, ui::Checkbox("Rumble on gamepads (XInput and SDL3)", &f.rumble));
 	ImGui::SetNextItemWidth(300 * L.scale);
-	edited(L, ImGui::SliderInt("Rumble strength", &f.rumble_strength, 0, 200, "%d%%"));
+	edited(L, ui::SliderInt("Rumble strength", &f.rumble_strength, 0, 200, "%d%%", 0, 5));
 	ImGui::Spacing();
-	if (ImGui::Button("Test rumble (short pulse)", ImVec2(220 * L.scale, 0)))
+	if (ui::Button("Test rumble (short pulse)", ImVec2(220 * L.scale, 0)))
 	{
 		// the gamepads only: the wheel has its own test button above
 		int sent = 0; std::string names;
@@ -742,7 +800,7 @@ void controls_ffb(ControlsPage &L)
 			if (L.hub.info(i).backend != Backend::DInput && L.hub.info(i).ffb && L.hub.test_pulse(i)) { names = L.hub.info(i).name; sent = 1; break; }
 		L.status = sent ? "Rumble pulse sent to " + names : "No gamepad with rumble connected.";
 	}
-	if (!L.status.empty()) { ImGui::SameLine(); ImGui::TextDisabled("%s", L.status.c_str()); }
+	if (!L.status.empty()) { ui::SameLine(); ImGui::TextDisabled("%s", L.status.c_str()); }
 	L.hub.tick();
 }
 
@@ -755,7 +813,19 @@ void page_controls(ControlsPage &L)
 		L.ignore_loaded = true;
 		std::snprintf(L.ignore_buf, sizeof(L.ignore_buf), "%s", L.s.controls.ignore_devices.c_str());
 	}
-	if (ImGui::BeginTabBar("ctl"))
+	if (console::on)
+	{
+		static const char *const parts[] = {"Bindings", "Analog", "Force feedback", "Devices"};
+		console::tabs(parts, 4, L.part);
+		switch (L.part)
+		{
+		case 0: controls_bindings(L); break;
+		case 1: controls_analog(L); break;
+		case 2: controls_ffb(L); break;
+		default: controls_devices(L); break;
+		}
+	}
+	else if (ImGui::BeginTabBar("ctl"))
 	{
 		auto sel = [&](int n) { return L.tab == n ? ImGuiTabItemFlags_SetSelected : ImGuiTabItemFlags_None; };
 		if (ImGui::BeginTabItem("Bindings", nullptr, sel(0))) { controls_bindings(L); ImGui::EndTabItem(); }
@@ -773,9 +843,17 @@ void feed_nav(ControlsPage &L)
 	ImGuiIO &io = ImGui::GetIO();
 	Controls::MenuNav n;
 	// (while a button is being learnt it belongs to that; on the Analog page a stick is tried out and does not move the menu)
-	if (L.cap == Cap::None) n = L.ctl.menu_nav(!L.analog_shown);
+	// (in the game's menu up / down stay: it is the steering that is tried out, and a stick alone could not leave the page)
+	if (L.cap == Cap::None)
+	{
+		n = L.ctl.menu_nav(!L.analog_shown);
+		if (L.analog_shown && L.panel) { const Controls::MenuNav stick = L.ctl.menu_nav(); n.up |= stick.up; n.down |= stick.down; }
+	}
+	// (a button just learnt is still held: it moves the menu only once let go)
+	const bool any = n.up || n.down || n.left || n.right || n.accept || n.back || n.prev || n.next;
+	L.nav_wait = L.cap != Cap::None || (L.nav_wait && any);
+	if (L.nav_wait) n = {};
 	L.analog_shown = false;
-	if (io.WantTextInput) n.accept = n.back = false;
 	io.BackendFlags |= ImGuiBackendFlags_HasGamepad;
 	io.AddKeyEvent(ImGuiKey_GamepadDpadUp, n.up);
 	io.AddKeyEvent(ImGuiKey_GamepadDpadDown, n.down);
@@ -783,6 +861,8 @@ void feed_nav(ControlsPage &L)
 	io.AddKeyEvent(ImGuiKey_GamepadDpadRight, n.right);
 	io.AddKeyEvent(ImGuiKey_GamepadFaceDown, n.accept);
 	io.AddKeyEvent(ImGuiKey_GamepadFaceRight, n.back);
+	io.AddKeyEvent(ImGuiKey_GamepadL1, n.prev);
+	io.AddKeyEvent(ImGuiKey_GamepadR1, n.next);
 }
 
 } // namespace td3

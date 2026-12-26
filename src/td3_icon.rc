@@ -2,3 +2,5 @@
 GLFW_ICON ICON "td3_icon.ico"
 // Ladebildschirm (td3_host.cpp)
 LOADING RCDATA "td3_loading.png"
+// Logo im Menü (td3_host.cpp)
+LOGO RCDATA "td3_logo.png"

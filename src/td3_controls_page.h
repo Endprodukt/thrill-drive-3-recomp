@@ -19,8 +19,11 @@ struct ControlsPage
 	std::string status;
 
 	int tab = 0;                               // to open with, once; -1 afterwards
+	int part = 0;                              // the same in the game's menu
+	bool panel = false;                        // shown in the game's menu (td3_console_ui.h)
 	int selected_device = 0;
 	bool analog_shown = false;                 // the Analog page was drawn last frame: the sticks do not move the menu
+	bool nav_wait = false;       // a button was just learnt: the pad does not move the menu until it is let go
 	char ignore_buf[256] = {};                 // the text being edited
 	bool ignore_loaded = false;
 	Cap cap = Cap::None;

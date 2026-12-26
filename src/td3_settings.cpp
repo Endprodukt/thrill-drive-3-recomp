@@ -281,9 +281,12 @@ namespace td3
             {"video.export_textures", [&](Text v) { readBool(v, exportTextures); }},
             {"video.vsync", [&](Text v) { readBool(v, vsync); }},
             {"audio.enabled", [&](Text v) { readBool(v, sound); }},
+            {"audio.menu_sounds", [&](Text v) { readBool(v, menuSounds); }},
             {"game.language", [&](Text v) { readEnum(v, kLanguages, language); }},
             {"game.difficulty", [&](Text v) { readInt(v, 0, 7, difficulty); }},
             {"game.free_play", [&](Text v) { readBool(v, freePlay); }},
+            {"game.seat_belt_always_fastened", [&](Text v) { readBool(v, beltAlways); }},
+            {"game.early_traffic", [&](Text v) { readBool(v, earlyTraffic); }},
             {"game.seat_belt_power", [&](Text v) { readInt(v, 0, 2, beltPower); }},
             {"game.speed_unit", [&](Text v) { readInt(v, 0, 1, speedUnit); }},
             {"game.attract_sound", [&](Text v) { readInt(v, 0, 2, attractSound); }},
@@ -413,8 +416,11 @@ namespace td3
             << "\n[audio]\n"
             << "enabled = " << sound << "\n"
             << "volume = " << volume << "\n"
+            << "menu_sounds = " << menuSounds << "\n"
             << "\n[game]\n"
             << "language = " << kLanguages[language] << "\n"
+            << "seat_belt_always_fastened = " << beltAlways << "\n"
+            << "early_traffic = " << earlyTraffic << "\n"
             << "; the test menu's options, written into the game's config.xml at every start\n"
             << "difficulty = " << difficulty << "\n"
             << "free_play = " << freePlay << "\n"

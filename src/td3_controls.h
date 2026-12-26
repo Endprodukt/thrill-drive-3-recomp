@@ -85,8 +85,9 @@ public:
 	float brake_value() const { return m_brake_out; }
 	bool action_active(const std::string &id) const;
 	// what moves the options menu, from the last update(): the hat / d-pad of every attached device and an Xbox pad's left
-	// stick for the directions, the buttons of the "menu_accept" and "menu_back" actions
-	struct MenuNav { bool up = false, down = false, left = false, right = false, accept = false, back = false; };
+	// stick for the directions, the buttons of the "menu_accept" and "menu_back" actions; a plain joystick (no known pad, no
+	// wheel) moves it with its x / y and takes its first two buttons. prev / next: a pad's shoulder buttons (the menu's tabs)
+	struct MenuNav { bool up = false, down = false, left = false, right = false, accept = false, back = false, prev = false, next = false; };
 	MenuNav menu_nav(bool sticks = true) const;   // sticks: false - the d-pad and hats only (a stick being tried out)
 	const DeviceState *device_state(int i) const { return i >= 0 && i < int(m_states.size()) ? &m_states[size_t(i)] : nullptr; }
 
@@ -131,6 +132,7 @@ private:
 	Settings &m_s;
 	InputHub &m_hub;
 	std::vector<DeviceState> m_states;
+	std::vector<uint8_t> m_centred;   // x and y of this device were seen at rest in the middle: a stick, not a pedal
 
 	// MAME analog accumulators (port units before sensitivity)
 	struct Acc { float acc = 0; bool lastdigital = false; };

@@ -228,21 +228,28 @@ bool Controls::pad_down_one(const std::string &binding) const
 Controls::MenuNav Controls::menu_nav(bool sticks) const
 {
 	MenuNav n;
+	bool a = false, b = false;   // a pad's A and B: always accept and back, also when they were bound to something else
 	for (int i = 0; i < m_hub.count() && size_t(i) < m_states.size(); i++)
 	{
 		const DeviceState &st = m_states[size_t(i)];
 		n.up |= pov_matches(st.pov, 0); n.right |= pov_matches(st.pov, 9000);
 		n.down |= pov_matches(st.pov, 18000); n.left |= pov_matches(st.pov, 27000);
 		const DeviceInfo &di = m_hub.info(i);
-		if (!di.xbox_layout || !sticks) continue;
-		const int lx = InputHub::axis_index(di, "lx"), ly = InputHub::axis_index(di, "ly");
-		if (lx >= 0 && size_t(lx) < st.axis.size()) { n.left |= st.axis[size_t(lx)] < -0.6f; n.right |= st.axis[size_t(lx)] > 0.6f; }
-		if (ly >= 0 && size_t(ly) < st.axis.size()) { n.up |= st.axis[size_t(ly)] < -0.6f; n.down |= st.axis[size_t(ly)] > 0.6f; }
+		if (di.xbox_layout && st.button.size() > 5) { n.prev |= st.button[4] != 0; n.next |= st.button[5] != 0; a |= st.button[0] != 0; b |= st.button[1] != 0; }   // (LB, RB)
+		const bool joystick = !di.xbox_layout && size_t(i) < m_centred.size() && m_centred[size_t(i)];
+		if (joystick && st.button.size() > 1) { n.accept |= st.button[0] != 0; n.back |= st.button[1] != 0; }
+		if (!(di.xbox_layout || joystick) || !sticks) continue;
+		// (the way it is pushed further: a slanted push does not move two ways at once)
+		const int lx = InputHub::axis_index(di, joystick ? "x" : "lx"), ly = InputHub::axis_index(di, joystick ? "y" : "ly");
+		const float x = lx >= 0 && size_t(lx) < st.axis.size() ? st.axis[size_t(lx)] : 0.0f, y = ly >= 0 && size_t(ly) < st.axis.size() ? st.axis[size_t(ly)] : 0.0f;
+		if (std::fabs(x) > std::fabs(y)) { n.left |= x < -0.6f; n.right |= x > 0.6f; }
+		else { n.up |= y < -0.6f; n.down |= y > 0.6f; }
 	}
 	// (the buttons alone: the keyboard moves the menu by itself)
 	const auto button = [&](const char *id) { const auto p = m_s.controls.pad.find(id); return p != m_s.controls.pad.end() && pad_down(p->second); };
-	n.accept = button("menu_accept");
-	n.back = button("menu_back");
+	const bool accept = button("menu_accept"), back = button("menu_back");
+	n.accept |= accept || (a && !back);
+	n.back |= back || (b && !accept);
 	return n;
 }
 
@@ -288,6 +295,15 @@ void Controls::update(CabinetInputs &out, bool focused, float dt, bool menu)
 {
 	m_states.assign(size_t(m_hub.count()), DeviceState{});
 	for (int i = 0; i < m_hub.count(); i++) m_hub.poll(i, m_states[size_t(i)]);
+	if (m_centred.size() != m_states.size()) m_centred.assign(m_states.size(), 0);
+	for (size_t i = 0; i < m_states.size(); i++)
+	{
+		const DeviceInfo &di = m_hub.info(int(i));
+		const int x = InputHub::axis_index(di, "x"), y = InputHub::axis_index(di, "y");
+		const std::vector<float> &axis = m_states[i].axis;
+		if (!di.wheel && !di.xbox_layout && x >= 0 && y >= 0 && size_t(std::max(x, y)) < axis.size() && std::fabs(axis[size_t(x)]) < 0.2f && std::fabs(axis[size_t(y)]) < 0.2f)
+			m_centred[i] = 1;
+	}
 	// MAME's model counts in frames; the window draws at the display's rate
 	const float frames = std::clamp(dt, 0.0f, 0.1f) * 60.0f;
 

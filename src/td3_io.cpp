@@ -152,9 +152,17 @@ namespace td3
         press(state.coin, kCoin);
         if (state.coin && !g_state.coin)
             ++g_coins;
-        if (state.belt && !g_state.belt)
+        if (state.beltAlways)
+            g_beltFastened = true;
+        else if (state.belt && !g_state.belt)
             g_beltFastened = !g_beltFastened;
         g_state = state;
+    }
+
+    bool beltFastened()
+    {
+        const std::lock_guard lock(g_stateMutex);
+        return g_beltFastened;
     }
 
     namespace

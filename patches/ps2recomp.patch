@@ -1811,10 +1811,10 @@ index 65be538..31c217f 100644
  #define FPU_C_F_S(a, b) (0)
  #define FPU_C_UN_S(a, b) (isnan((float)(a)) || isnan((float)(b)))
 diff --git a/ps2xRuntime/include/runtime/ee_scheduler.h b/ps2xRuntime/include/runtime/ee_scheduler.h
-index cfacd16..c85df70 100644
+index cfacd16..3791781 100644
 --- a/ps2xRuntime/include/runtime/ee_scheduler.h
 +++ b/ps2xRuntime/include/runtime/ee_scheduler.h
-@@ -281,6 +281,10 @@ public:
+@@ -281,6 +281,13 @@ public:
      void reset(uint8_t *rdram, const R5900Context &mainContext);
      void run();
      void requestStop();
@@ -1822,10 +1822,13 @@ index cfacd16..c85df70 100644
 +    void setPaused(bool paused) { m_paused.store(paused, std::memory_order_release); }
 +    // Lets guest time run as fast as the host can, instead of at 60 vblanks a second.
 +    void setUnthrottled(bool unthrottled) { m_unthrottled.store(unthrottled, std::memory_order_release); }
++    // Makes the guest's code cost less guest time, as if its CPU ran this many times faster. Vblanks, timers and
++    // the IOP keep their speed. Set before the guest starts.
++    void setGuestSpeed(uint32_t factor) { m_guestSpeed = factor > 1u ? factor : 1u; }
      void postEvent(EeEvent event);
      [[nodiscard]] bool checkpointDue(uint32_t cycles = kGeneratedCheckpointCycles) noexcept;
      // Advances EE time and runs the IOP up to it immediately.
-@@ -344,6 +348,8 @@ public:
+@@ -344,6 +351,8 @@ public:
      [[noreturn]] void waitVSync(uint64_t afterTick, int fixedResult = -1, std::function<void(R5900Context &)> completion = {});
      void completeVSync(uint64_t tick);
      void completeExternalWait(uint32_t type, uint64_t token, int result);
@@ -1834,7 +1837,7 @@ index cfacd16..c85df70 100644
      [[noreturn]] void waitExternal(EeWaitReason reason, uint32_t type, uint64_t token, std::function<void(R5900Context &)> completion = {});
  
      [[nodiscard]] GuestThread *thread(int id);
-@@ -398,6 +404,9 @@ private:
+@@ -398,6 +407,9 @@ private:
      void writeGuestU32(uint32_t address, uint32_t value);
      void waitForEvent();
      void scheduleEvent(uint64_t deadlineCycle, std::chrono::steady_clock::time_point hostDeadline, EeEvent event);
@@ -1844,7 +1847,14 @@ index cfacd16..c85df70 100644
      void updateNextDeadline();
      [[nodiscard]] bool hasReadyAtOrAbovePriority(int priority) const;
      void renewTimeSlice();
-@@ -439,6 +448,8 @@ private:
+@@ -434,11 +446,15 @@ private:
+     uint32_t m_pendingEeTimerInterrupts = 0;
+     uint64_t m_eeCycle = 0;
+     uint64_t m_iopPendingEeCycles = 0;
++    uint32_t m_guestSpeed = 1;
++    uint32_t m_guestSpeedRemainder = 0;
+     uint64_t m_sliceEndCycle = kDefaultTimeSliceCycles;
+     std::thread::id m_executorThread{};
      std::atomic<bool> m_running{false};
      std::atomic<bool> m_guestExecuting{false};
      std::atomic<bool> m_stopRequested{false};
@@ -1853,7 +1863,7 @@ index cfacd16..c85df70 100644
      std::atomic<bool> m_checkpointPending{false};
      uint32_t m_debugPublishCountdown = 0u;
  
-@@ -461,4 +472,5 @@ private:
+@@ -461,4 +477,5 @@ private:
      mutable std::mutex m_snapshotMutex;
      EeKernelSnapshot m_snapshot;
      uint64_t m_snapshotSequence = 0;
@@ -1945,10 +1955,10 @@ index f7274a9..7daac6d 100644
  };
 diff --git a/ps2xRuntime/include/runtime/gs/gs_hd.h b/ps2xRuntime/include/runtime/gs/gs_hd.h
 new file mode 100644
-index 0000000..d15db51
+index 0000000..9b00913
 --- /dev/null
 +++ b/ps2xRuntime/include/runtime/gs/gs_hd.h
-@@ -0,0 +1,300 @@
+@@ -0,0 +1,313 @@
 +#pragma once
 +
 +// High resolution rendering of the GS command stream. The recorder runs where the CPU backend would
@@ -2147,6 +2157,10 @@ index 0000000..d15db51
 +    // Local memory in this rectangle was written by something other than a primitive.
 +    void MemoryWritten(uint32_t psm, uint32_t bp, uint32_t bw, uint32_t x, uint32_t y, uint32_t width, uint32_t height);
 +    void EndFrame(const GSPresentationRequest &display);
++    // The game reads the depth around the sun to see how much of it is hidden, but nothing is drawn into local memory.
++    // From the first question on, a coarse grid keeps where the scene has something standing in it.
++    void AskSight(uint32_t depthBase);
++    bool Blocked(uint32_t x, uint32_t y) const;
 +
 +private:
 +    static constexpr uint32_t kBlocks = 16384u;
@@ -2182,6 +2196,7 @@ index 0000000..d15db51
 +    void EmitVertices(const GSPrimitiveBatch &batch, Target &target);
 +    void CloseHud();
 +    void WidenOwnCar();
++    void CoverSight(const GSDrawState &state, uint32_t firstVertex, uint64_t texture);
 +
 +    std::shared_ptr<GSHdQueue> m_queue;
 +    std::vector<GSHdHudArea> m_hudAreas;
@@ -2216,6 +2231,14 @@ index 0000000..d15db51
 +    bool m_insideCar = false;  // the camera sits in the player's car
 +    bool m_hudGrew = false;
 +    std::vector<HudRect> m_hudRects;
++
++    static constexpr uint32_t kSightStep = 4u, kSightWidth = 640u / kSightStep, kSightHeight = 480u / kSightStep;
++    static constexpr uint32_t kAlphaGrid = 32u;
++    std::vector<uint8_t> m_sight;    // 1 where something stands; empty while the game does not ask
++    bool m_sightKnown = false;       // a whole picture went into it
++    uint32_t m_sightDepth = 0;
++    uint64_t m_sightAsked = 0;       // frame number
++    std::unordered_map<uint64_t, std::array<uint8_t, kAlphaGrid * kAlphaGrid>> m_textureAlpha; // of textures with holes
 +};
 +
 +class GSHdRenderer
@@ -2727,7 +2750,7 @@ index 0000000..0d52584
 +
 +#endif
 diff --git a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
-index 2ded06e..998e1e9 100644
+index 2ded06e..240ee07 100644
 --- a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
 +++ b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
 @@ -9,6 +9,7 @@
@@ -2738,7 +2761,21 @@ index 2ded06e..998e1e9 100644
  
  namespace
  {
-@@ -1103,8 +1104,9 @@ int EeScheduler::setAlarm(uint16_t ticks,
+@@ -363,7 +364,12 @@ void EeScheduler::postEvent(EeEvent event)
+ 
+ bool EeScheduler::checkpointDue(uint32_t cycles) noexcept
+ {
+-    advanceGuestCycles(cycles);
++    m_guestSpeedRemainder += cycles;
++    if (const uint32_t scaled = m_guestSpeedRemainder / m_guestSpeed; scaled != 0u || cycles == 0u)
++    {
++        m_guestSpeedRemainder %= m_guestSpeed;
++        advanceGuestCycles(scaled);
++    }
+     if (m_iopPendingEeCycles >= kIopBatchEeCycles)
+     {
+         flushIopCycles();
+@@ -1103,8 +1109,9 @@ int EeScheduler::setAlarm(uint16_t ticks,
      }
      m_alarms.emplace(id, EeAlarm{id, ticks, handler, argument, gp, sp});
      const uint64_t tickCount = ticks == 0u ? 1u : static_cast<uint64_t>(ticks);
@@ -2750,7 +2787,7 @@ index 2ded06e..998e1e9 100644
                    EeEvent{EeEventType::Alarm, static_cast<uint32_t>(id), 0});
      return id;
  }
-@@ -1420,6 +1422,17 @@ void EeScheduler::completeExternalWait(uint32_t type, uint64_t token, int result
+@@ -1420,6 +1427,17 @@ void EeScheduler::completeExternalWait(uint32_t type, uint64_t token, int result
      blockCurrent(std::move(wait));
  }
  
@@ -2768,7 +2805,7 @@ index 2ded06e..998e1e9 100644
  GuestThread *EeScheduler::thread(int id)
  {
      auto it = m_threads.find(id);
-@@ -1826,7 +1839,7 @@ void EeScheduler::processDueDeadlines()
+@@ -1826,7 +1844,7 @@ void EeScheduler::processDueDeadlines()
                  return;
              }
  
@@ -2777,7 +2814,7 @@ index 2ded06e..998e1e9 100644
              {
                  m_eventCv.wait_until(lock, pacingDeadline, [this]()
                                       { return !m_events.empty() ||
-@@ -1842,7 +1855,8 @@ void EeScheduler::processDueDeadlines()
+@@ -1842,7 +1860,8 @@ void EeScheduler::processDueDeadlines()
              auto firstFuture = std::partition(m_deadlines.begin(), m_deadlines.end(),
                                                [this, pacedNow](const ScheduledEvent &item)
                                                { return item.deadlineCycle <= m_eeCycle &&
@@ -2787,7 +2824,7 @@ index 2ded06e..998e1e9 100644
              due.insert(due.end(),
                         std::make_move_iterator(m_deadlines.begin()),
                         std::make_move_iterator(firstFuture));
-@@ -1875,12 +1889,13 @@ void EeScheduler::processDueDeadlines()
+@@ -1875,12 +1894,13 @@ void EeScheduler::processDueDeadlines()
          {
              if (scheduled.event.type == EeEventType::VBlankStart)
              {
@@ -2804,7 +2841,7 @@ index 2ded06e..998e1e9 100644
                  scheduleEvent(scheduled.deadlineCycle + kVBlankDurationCycles,
                                hostBase + kVBlankDuration,
                                EeEvent{EeEventType::VBlankEnd, 0, m_vsyncTick + 1u});
-@@ -1901,6 +1916,10 @@ void EeScheduler::processEvent(const EeEvent &event)
+@@ -1901,6 +1921,10 @@ void EeScheduler::processEvent(const EeEvent &event)
          requestStop();
          break;
      case EeEventType::VBlankStart:
@@ -2815,7 +2852,7 @@ index 2ded06e..998e1e9 100644
          ++m_vsyncTick;
          m_runtime.memory().gs().vsyncTick.store(m_vsyncTick, std::memory_order_release);
          if ((m_vsyncTick & 1u) != 0u)
-@@ -2062,7 +2081,7 @@ void EeScheduler::waitForEvent()
+@@ -2062,7 +2086,7 @@ void EeScheduler::waitForEvent()
      }
      if (hasTimerDeadline)
      {
@@ -2824,7 +2861,7 @@ index 2ded06e..998e1e9 100644
          if (timerHostDeadline < hostDeadline)
          {
              deadlineCycle = m_eeCycle + timerCycles;
-@@ -2070,6 +2089,10 @@ void EeScheduler::waitForEvent()
+@@ -2070,6 +2094,10 @@ void EeScheduler::waitForEvent()
          }
      }
  
@@ -2835,7 +2872,7 @@ index 2ded06e..998e1e9 100644
      const bool signaled = m_eventCv.wait_until(lock, hostDeadline, [this]()
                                                 { return !m_events.empty() ||
                                                          m_stopRequested.load(std::memory_order_acquire); });
-@@ -2088,6 +2111,26 @@ void EeScheduler::waitForEvent()
+@@ -2088,6 +2116,26 @@ void EeScheduler::waitForEvent()
      }
  }
  
@@ -2863,7 +2900,7 @@ index 2ded06e..998e1e9 100644
                                  std::chrono::steady_clock::time_point hostDeadline,
                                  EeEvent event)
 diff --git a/ps2xRuntime/src/lib/Kernel/Stubs/GS.cpp b/ps2xRuntime/src/lib/Kernel/Stubs/GS.cpp
-index f5caf9d..218affc 100644
+index f5caf9d..e07ac70 100644
 --- a/ps2xRuntime/src/lib/Kernel/Stubs/GS.cpp
 +++ b/ps2xRuntime/src/lib/Kernel/Stubs/GS.cpp
 @@ -136,6 +136,7 @@ namespace ps2_stubs
@@ -2874,7 +2911,60 @@ index f5caf9d..218affc 100644
              runtime->gs().writeRegister(static_cast<uint8_t>(clear.testa.reg & 0xFFu), clear.testa.value);
              runtime->gs().writeRegister(static_cast<uint8_t>(clear.prim.reg & 0xFFu), clear.prim.value);
              runtime->gs().writeRegister(static_cast<uint8_t>(clear.rgbaq.reg & 0xFFu), clear.rgbaq.value);
-@@ -989,10 +990,10 @@ namespace ps2_stubs
+@@ -760,44 +761,18 @@ namespace ps2_stubs
+                           (static_cast<uint64_t>(0u) << 48);
+         uint64_t trxreg = static_cast<uint64_t>(img.height) << 32 | static_cast<uint64_t>(img.width);
+ 
+-        uint32_t pktAddr = runtime->guestMalloc(80u, 16u);
+-        if (pktAddr == 0)
+-        {
+-            setReturnS32(ctx, -1);
+-            return;
+-        }
+-
+-        uint8_t *pkt = getMemPtr(rdram, pktAddr);
+-        if (!pkt)
+-        {
+-            runtime->guestFree(pktAddr);
+-            setReturnS32(ctx, -1);
+-            return;
+-        }
+-
+-        uint64_t *q = reinterpret_cast<uint64_t *>(pkt);
+-        q[0] = makeGiftagAplusD(4u);
+-        q[1] = 0xEULL;
+-        q[2] = bitbltbuf;
+-        q[3] = 0x50ULL;
+-        q[4] = trxpos;
+-        q[5] = 0x51ULL;
+-        q[6] = trxreg;
+-        q[7] = 0x52ULL;
+-        q[8] = 1ULL;
+-        q[9] = 0x53ULL;
+-
+-        constexpr uint32_t GIF_CHANNEL = 0x1000A000;
+-        constexpr uint32_t CHCR_STR_MODE0 = 0x101u;
++        // Straight to the registers: a packet would need guest memory, and a game may have taken all of it.
+         auto &mem = runtime->memory();
+-        mem.writeIORegister(GIF_CHANNEL + 0x10u, pktAddr);
+-        mem.writeIORegister(GIF_CHANNEL + 0x20u, 5u);
+-        mem.writeIORegister(GIF_CHANNEL + 0x00u, CHCR_STR_MODE0);
++        mem.syncVif1();
+         mem.processPendingTransfers();
++        GS &gs = runtime->gs();
++        gs.writeRegister(GS_REG_BITBLTBUF, bitbltbuf);
++        gs.writeRegister(GS_REG_TRXPOS, trxpos);
++        gs.writeRegister(GS_REG_TRXREG, trxreg);
++        gs.writeRegister(GS_REG_TRXDIR, 1ull);
+ 
+         ps2TraceGuestRangeWrite(rdram, dstAddr, totalImageBytes, "sceGsExecStoreImage", ctx);
+-        runtime->gs().consumeLocalToHostBytes(dst, totalImageBytes);
+-        runtime->guestFree(pktAddr);
++        gs.consumeLocalToHostBytes(dst, totalImageBytes);
+ 
+         setReturnS32(ctx, 0);
+     }
+@@ -989,10 +964,10 @@ namespace ps2_stubs
          uint32_t psm = getRegU32(ctx, 5);
          uint32_t w = getRegU32(ctx, 6);
          uint32_t h = getRegU32(ctx, 7);
@@ -2889,7 +2979,7 @@ index f5caf9d..218affc 100644
  
          if (w == 0u)
          {
-@@ -1004,31 +1005,31 @@ namespace ps2_stubs
+@@ -1004,31 +979,31 @@ namespace ps2_stubs
          }
  
          const uint32_t fbw = std::max<uint32_t>(1u, (w + 63u) / 64u);
@@ -2936,7 +3026,7 @@ index f5caf9d..218affc 100644
  
          if (!writeGsDBuff(rdram, envAddr, db))
          {
-@@ -1263,14 +1264,12 @@ namespace ps2_stubs
+@@ -1263,14 +1238,12 @@ namespace ps2_stubs
          }
  
          applyGsDispEnv(runtime, db.disp[which]);
@@ -2957,7 +3047,7 @@ index f5caf9d..218affc 100644
  
          setReturnS32(ctx, static_cast<int32_t>(which ^ 1u));
      }
-@@ -1283,6 +1282,7 @@ namespace ps2_stubs
+@@ -1283,6 +1256,7 @@ namespace ps2_stubs
          if (mode == 0)
          {
              mem.processPendingTransfers();
@@ -3077,7 +3167,7 @@ index 5e9a446..8ef29f8 100644
      void SifCheckStatRpc(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime);
      void SifSetRpcQueue(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime);
 diff --git a/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp b/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp
-index 010bda4..1ddf691 100644
+index 010bda4..8f0d368 100644
 --- a/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp
 +++ b/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp
 @@ -1,5 +1,7 @@
@@ -3490,7 +3580,33 @@ index 010bda4..1ddf691 100644
      m_transferState.copiedPixels = total;
      m_transferState.direction = 3u;
  }
-@@ -4094,6 +4236,8 @@ bool GSCpuBackend::ClearFramebufferNow(const GSContext &context, uint32_t rgba)
+@@ -3973,16 +4115,20 @@ void GSCpuBackend::PerformLocalToHostTransfer()
+     const uint32_t bpp = static_cast<uint32_t>(GSMem::BitsPerPixel(static_cast<GSMem::PixelStorageMode>(spsm)));
+     const uint32_t total = rrw * rrh;
+     m_localToHostBuffer.reserve((static_cast<size_t>(total) * bpp + 7u) / 8u);
++    const bool sight = m_hdRecorder && (spsm == GS_PSM_Z32 || spsm == GS_PSM_Z24 || spsm == GS_PSM_Z16 || spsm == GS_PSM_Z16S);
++    if (sight)
++        m_hdRecorder->AskSight(m_transfer.bitbltbuf.sbp);
+ 
+     for (uint32_t pixel = 0u; pixel < total; ++pixel)
+     {
+         const uint32_t x = pixel % rrw;
+         const uint32_t y = pixel / rrw;
+-        const uint32_t value = ReadVramUnlocked(spsm,
+-                                                m_transfer.bitbltbuf.sbp,
+-                                                sbw,
+-                                                x + m_transfer.trxpos.ssax,
+-                                                y + m_transfer.trxpos.ssay);
++        const uint32_t value = sight ? (m_hdRecorder->Blocked(x + m_transfer.trxpos.ssax, y + m_transfer.trxpos.ssay) ? 1u : 0u)
++                                     : ReadVramUnlocked(spsm,
++                                                        m_transfer.bitbltbuf.sbp,
++                                                        sbw,
++                                                        x + m_transfer.trxpos.ssax,
++                                                        y + m_transfer.trxpos.ssay);
+         switch (bpp)
+         {
+         case 32:
+@@ -4094,6 +4240,8 @@ bool GSCpuBackend::ClearFramebufferNow(const GSContext &context, uint32_t rgba)
                  write(m_vram, fbp, fbw, x, y, sixteen ? (pixel & 0xFFFFu) : pixel);
              }
      };
@@ -3501,10 +3617,10 @@ index 010bda4..1ddf691 100644
      {
 diff --git a/ps2xRuntime/src/lib/gs/gs_hd_recorder.cpp b/ps2xRuntime/src/lib/gs/gs_hd_recorder.cpp
 new file mode 100644
-index 0000000..87f8df0
+index 0000000..a7bf44b
 --- /dev/null
 +++ b/ps2xRuntime/src/lib/gs/gs_hd_recorder.cpp
-@@ -0,0 +1,736 @@
+@@ -0,0 +1,831 @@
 +#include "runtime/gs/gs_hd.h"
 +#include "runtime/gs/gs_texel.h"
 +#include "runtime/gs/gs_texture_page_cache.h"
@@ -3857,6 +3973,12 @@ index 0000000..87f8df0
 +            else
 +                color = GSTexel::ApplyTexa(state.texa, tex.psm, isSixteenBit(tex.psm) ? GSTexel::Rgba5551ToRgba8888(static_cast<uint16_t>(raw)) : raw);
 +        }
++    if (std::any_of(op.pixels.begin(), op.pixels.end(), [](uint32_t c) { return (c >> 24) < 0x80u; }))
++    {
++        auto &alpha = m_textureAlpha[id];
++        for (uint32_t i = 0; i < kAlphaGrid * kAlphaGrid; ++i)
++            alpha[i] = static_cast<uint8_t>(op.pixels[static_cast<size_t>((i / kAlphaGrid * 2u + 1u) * height / (2u * kAlphaGrid)) * width + (i % kAlphaGrid * 2u + 1u) * width / (2u * kAlphaGrid)] >> 24);
++    }
 +    if (g_litAreas)
 +        op.lit = g_litAreas(width, height, op.pixels);
 +    if (g_textureFilter)
@@ -4016,6 +4138,7 @@ index 0000000..87f8df0
 +        const size_t before = m_frame->vertices.size();
 +        EmitVertices(batch, FindTarget(m_frame->ops.back().target));
 +        m_frame->ops.back().vertexCount += static_cast<uint32_t>(m_frame->vertices.size() - before);
++        CoverSight(state, static_cast<uint32_t>(before), m_frame->ops.back().texture);
 +        m_hudGrew = true;
 +        return;
 +    }
@@ -4057,6 +4180,7 @@ index 0000000..87f8df0
 +    op.firstVertex = static_cast<uint32_t>(m_frame->vertices.size());
 +    EmitVertices(batch, target);
 +    op.vertexCount = static_cast<uint32_t>(m_frame->vertices.size()) - op.firstVertex;
++    CoverSight(state, op.firstVertex, op.texture);
 +    m_frame->ops.push_back(std::move(op));
 +
 +    m_lastState = state;
@@ -4066,6 +4190,92 @@ index 0000000..87f8df0
 +    // does that with the two halves of a full-screen rectangle, where it is the better result.
 +    m_canRepeat = true;
 +    m_hudGrew = true;
++}
++
++void GSHdRecorder::AskSight(uint32_t depthBase)
++{
++    if (m_sight.empty() || m_sightDepth != depthBase)
++    {
++        m_sight.assign(kSightWidth * kSightHeight, uint8_t{1});
++        m_sightKnown = false;
++    }
++    m_sightDepth = depthBase;
++    m_sightAsked = m_frameNumber;
++}
++
++bool GSHdRecorder::Blocked(uint32_t x, uint32_t y) const
++{
++    return !m_sightKnown || x >= 640u || y >= 480u || m_sight[y / kSightStep * kSightWidth + x / kSightStep] != 0u;
++}
++
++// Enters the last draw's triangles as the depth buffer would take them; a depth of 0 is the empty picture.
++void GSHdRecorder::CoverSight(const GSDrawState &state, uint32_t firstVertex, uint64_t texture)
++{
++    if (m_sight.empty())
++        return;
++    if (m_frameNumber - m_sightAsked > 120u) // no sun any more
++    {
++        m_sight.clear();
++        return;
++    }
++    const uint64_t test = state.context.test;
++    if (state.context.zbuf.zmask || state.context.zbuf.zbp * 32u != m_sightDepth || state.context.frame.fbw * 64u < 640u)
++        return;
++    const bool always = (test & 0x10000u) == 0u || ((test >> 17) & 3u) == 1u;
++    const uint32_t alphaTest = (test & 1u) != 0u && ((test >> 12) & 3u) != 2u ? static_cast<uint32_t>(test >> 1) & 7u : 1u;
++    const uint32_t reference = static_cast<uint32_t>(test >> 4) & 0xFFu;
++    const auto holes = m_textureAlpha.find(state.prim.tme ? texture : 0u);
++    const GSTex0Reg &tex = state.context.tex0;
++    const auto passes = [&](float s, float t, uint32_t own)
++    {
++        uint32_t alpha = own;
++        if (state.prim.tme && tex.tcc)
++        {
++            const auto cell = [](float v) { return std::min(static_cast<uint32_t>((v - std::floor(v)) * static_cast<float>(kAlphaGrid)), kAlphaGrid - 1u); };
++            const uint32_t texel = holes == m_textureAlpha.end() ? 0x80u : holes->second[cell(t) * kAlphaGrid + cell(s)];
++            alpha = tex.tfx == 0u ? std::min(texel * own >> 7, 255u) : tex.tfx == 2u ? std::min(texel + own, 255u) : texel;
++        }
++        switch (alphaTest)
++        {
++        case 0u: return false;
++        case 2u: return alpha < reference;
++        case 3u: return alpha <= reference;
++        case 4u: return alpha == reference;
++        case 5u: return alpha >= reference;
++        case 6u: return alpha > reference;
++        case 7u: return alpha != reference;
++        default: return true;
++        }
++    };
++    constexpr float kStep = static_cast<float>(kSightStep);
++    const std::vector<GSHdVertex> &vertices = m_frame->vertices;
++    for (size_t i = firstVertex; i + 3u <= vertices.size(); i += 3u)
++    {
++        const GSHdVertex &a = vertices[i], &b = vertices[i + 1u], &c = vertices[i + 2u];
++        const float area = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
++        const auto first = [](float v) { return std::max(0, static_cast<int>(std::ceil(std::max(v, 0.0f) / kStep - 0.5f))); };
++        const auto last = [](float v, uint32_t count) { return static_cast<int>(std::floor(std::clamp(v, -kStep, static_cast<float>(count) * kStep) / kStep - 0.5f)); };
++        const int x0 = first(std::min({a.x, b.x, c.x})), x1 = std::min(last(std::max({a.x, b.x, c.x}), kSightWidth), static_cast<int>(kSightWidth) - 1);
++        const int y0 = first(std::min({a.y, b.y, c.y})), y1 = std::min(last(std::max({a.y, b.y, c.y}), kSightHeight), static_cast<int>(kSightHeight) - 1);
++        if (area == 0.0f || x0 > x1 || y0 > y1)
++            continue;
++        for (int row = y0; row <= y1; ++row)
++            for (int column = x0; column <= x1; ++column)
++            {
++                const float x = (static_cast<float>(column) + 0.5f) * kStep, y = (static_cast<float>(row) + 0.5f) * kStep;
++                const float v = ((x - a.x) * (c.y - a.y) - (y - a.y) * (c.x - a.x)) / area, w = ((b.x - a.x) * (y - a.y) - (b.y - a.y) * (x - a.x)) / area, u = 1.0f - v - w;
++                if (u < 0.0f || v < 0.0f || w < 0.0f)
++                    continue;
++                const float z = u * a.z + v * b.z + w * c.z, q = u * a.q + v * b.q + w * c.q;
++                uint8_t &cell = m_sight[static_cast<size_t>(row) * kSightWidth + static_cast<size_t>(column)];
++                if ((z >= 1.0f) == (cell != 0u) || (z < 1.0f && !always))
++                    continue;
++                if (alphaTest == 1u || passes((u * a.s + v * b.s + w * c.s) / q, (u * a.t + v * b.t + w * c.t) / q, a.rgba[3]))
++                    cell = z >= 1.0f ? 1u : 0u;
++            }
++        if (always && x0 == 0 && y0 == 0 && x1 == static_cast<int>(kSightWidth) - 1 && y1 == static_cast<int>(kSightHeight) - 1)
++            m_sightKnown = true; // the clear a picture begins with
++    }
 +}
 +
 +// The cockpit's frame is a 2D picture as wide as the screen, so the player's car around it, bonnet and pillars, has to be
@@ -4232,6 +4442,7 @@ index 0000000..87f8df0
 +            op.kind = GSHdOp::Kind::DeleteTexture;
 +            op.texture = it->first;
 +            m_frame->ops.push_back(std::move(op));
++            m_textureAlpha.erase(it->first);
 +            it = m_textureLastUse.erase(it);
 +        }
 +        m_textureReload = reload;
@@ -5078,10 +5289,10 @@ index 0000000..70af30e
 +#endif
 diff --git a/ps2xRuntime/src/lib/gs/gs_hd_vulkan.cpp b/ps2xRuntime/src/lib/gs/gs_hd_vulkan.cpp
 new file mode 100644
-index 0000000..516fe49
+index 0000000..5e3a2c0
 --- /dev/null
 +++ b/ps2xRuntime/src/lib/gs/gs_hd_vulkan.cpp
-@@ -0,0 +1,2863 @@
+@@ -0,0 +1,2915 @@
 +#define VK_USE_PLATFORM_WIN32_KHR
 +#define NOMINMAX
 +#define WIN32_LEAN_AND_MEAN
@@ -5231,6 +5442,7 @@ index 0000000..516fe49
 +        float fog[4];
 +        int32_t mode[4];
 +        int32_t wrap[4];
++        float air[4];
 +    };
 +    static_assert(sizeof(Push) <= 128u); // what every device has
 +
@@ -5398,6 +5610,8 @@ index 0000000..516fe49
 +    bool wet = false; // it rains in the scene
 +    bool wetBefore = false; // and in the picture before; this one shows it only after its houses
 +    float haze = 0.0f; // how fast the scene fades into its fog
++    float fogCurve[2]{}; // the game's fog leaves x + y / distance of 255 parts of what lies behind it; y = 0: not known
++    double fogSums[5]{}; // over this picture's corners, to find those two: 1, 1 / distance, its square, fog, fog / distance
 +    int32_t hazeColour = 0; // of that fog: red, green and blue in a byte each
 +    float mistWay = 0.0f; // how far the car has gone, so the mist stays where it lies
 +    float speed = 0.0f; // of the player's car, per picture
@@ -6719,6 +6933,15 @@ index 0000000..516fe49
 +    return blend;
 +}
 +
++// The game's fog also hangs large grey pictures of mist across the street, cut off hard where they meet trees and houses.
++// Smoke comes from the same texture, but from pictures a fraction of that size.
++static bool IsMistSheet(const GSHdVertex *corners)
++{
++    const GSHdVertex &from = corners[0], &to = corners[5];
++    return from.z > 0.0f && from.rgba[0] == 96u && from.rgba[1] == 96u && from.rgba[2] == 96u &&
++           std::fabs(to.x - from.x) * kDepthPerQ / from.z > 100000.0f;
++}
++
 +void GSHdVulkanRenderer::Vk::Draw(const GSHdOp &op, const GSHdFrame &frame, const GSHdSettings &settings)
 +{
 +    if (op.vertexCount == 0u)
@@ -6841,6 +7064,13 @@ index 0000000..516fe49
 +    push.fog[1] = static_cast<float>(state.fogG);
 +    push.fog[2] = static_cast<float>(state.fogB);
 +    push.fog[3] = state.prim.fge ? 1.0f : 0.0f;
++    if (&target == scene && state.prim.fge && fogCurve[1] > 0.0f && effects.fog > 0.0f && frame.vertices[op.firstVertex].q != 1.0f)
++    {
++        push.air[0] = fogCurve[0];
++        push.air[1] = fogCurve[1];
++        push.air[2] = 1.0f / (kFocalLength * kFocalLength);
++        push.air[3] = 1.0f / static_cast<float>(scale);
++    }
 +    push.blend[0] = blend.plain;
 +    push.blend[1] = blend.withC;
 +    push.blend[2] = blend.factorC;
@@ -6852,6 +7082,9 @@ index 0000000..516fe49
 +        vkCmdSetDepthCompareOp(commands, compare);
 +    bound.depthCompare = compare;
 +
++    const GSHdVertex *vertices = &frame.vertices[op.firstVertex];
++    const bool sheets = &target == scene && effects.fog > 0.0f && hasTexture && state.prim.abe && !state.prim.fge && ctx.zbuf.zmask &&
++                        (ctx.alpha & 0xFFu) == 0x48u && op.vertexCount % 6u == 0u;
 +    const auto writes = [&](uint32_t shift, VkColorComponentFlags bit) -> VkColorComponentFlags { return ((ctx.frame.fbmsk >> shift) & 0xFFu) != 0xFFu ? bit : 0u; };
 +    const auto draw = [&](bool failing, bool color, bool alpha, bool depth)
 +    {
@@ -6867,7 +7100,20 @@ index 0000000..516fe49
 +        if (bound.depthWrite != write)
 +            vkCmdSetDepthWriteEnable(commands, write ? VK_TRUE : VK_FALSE);
 +        bound.depthWrite = write;
-+        vkCmdDraw(commands, op.vertexCount, 1, op.firstVertex, 0);
++        for (uint32_t start = 0u; start < op.vertexCount;)
++        {
++            uint32_t end = op.vertexCount;
++            if (sheets)
++            {
++                while (start < op.vertexCount && IsMistSheet(vertices + start))
++                    start += 6u;
++                for (end = start; end < op.vertexCount && !IsMistSheet(vertices + end);)
++                    end += 6u;
++            }
++            if (start < end)
++                vkCmdDraw(commands, end - start, 1, op.firstVertex + start, 0);
++            start = end;
++        }
 +    };
 +    if (alphaFunction != 0u)
 +        draw(false, true, true, true);
@@ -6880,7 +7126,7 @@ index 0000000..516fe49
 +
 +void GSHdVulkanRenderer::Vk::CreateEffects()
 +{
-+    VkDescriptorSetLayoutBinding bindings[7]{};
++    VkDescriptorSetLayoutBinding bindings[8]{};
 +    for (uint32_t i = 0; i < std::size(bindings); ++i)
 +        bindings[i] = {i, i == 4u ? VK_DESCRIPTOR_TYPE_STORAGE_BUFFER : VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
 +    VkDescriptorSetLayoutCreateInfo set{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
@@ -6919,8 +7165,8 @@ index 0000000..516fe49
 +    static constexpr const char *kNames[] = {"depth", "light", "smooth", "glow", "shrink", "grow", "compose", "mirror", "speed", "glass", "sparks", "facts", "glass"};
 +    Mark(kNames[pass]);
 +    const VkCommandBuffer commands = slots[slot].draws;
-+    VkDescriptorImageInfo images[7]{};
-+    VkWriteDescriptorSet writes[7]{};
++    VkDescriptorImageInfo images[8]{};
++    VkWriteDescriptorSet writes[8]{};
 +    uint32_t place = 0;
 +    const auto bind = [&](Image *image)
 +    {
@@ -7141,6 +7387,16 @@ index 0000000..516fe49
 +        lights.clear();
 +        wet = false;
 +        haze = 0.0f;
++        const double spread = fogSums[0] * fogSums[2] - fogSums[1] * fogSums[1];
++        if (fogSums[0] < 1.0)
++            fogCurve[0] = fogCurve[1] = 0.0f;
++        else if (fogSums[0] >= 4.0 && spread > 1.0e-3 * fogSums[0] * fogSums[2])
++        {
++            const double slope = (fogSums[0] * fogSums[4] - fogSums[1] * fogSums[3]) / spread;
++            fogCurve[0] = static_cast<float>((fogSums[3] - slope * fogSums[1]) / fogSums[0]);
++            fogCurve[1] = static_cast<float>(std::max(slope, 0.0));
++        }
++        std::fill(std::begin(fogSums), std::end(fogSums), 0.0);
 +        carAhead = {};
 +        hasLeftHeadlight = false;
 +    }
@@ -7172,6 +7428,12 @@ index 0000000..516fe49
 +    if (scene && state.prim.fge && !state.context.zbuf.zmask && first.q != 1.0f && first.z > 0.0f)
 +    {
 +        const float distance = kDepthPerQ / first.z;
++        if (first.fog > 0u && first.fog < 250u)
++        {
++            const double x = 1.0 / distance, y = first.fog, sums[]{1.0, x, x * x, y, x * y};
++            for (size_t i = 0; i < std::size(sums); ++i)
++                fogSums[i] += sums[i];
++        }
 +        if (distance > 300.0f && distance < 1500.0f)
 +        {
 +            haze = std::max(haze, (255.0f - static_cast<float>(first.fog)) / distance);
@@ -7327,8 +7589,8 @@ index 0000000..516fe49
 +        sceneColours = MakeImage(std::max(1u, width / 8u), std::max(1u, height / 8u), 1, kLightFormat, usage, VK_IMAGE_ASPECT_COLOR_BIT);
 +        for (uint32_t i = 0; i < kGlowLevels; ++i)
 +            glow[i] = MakeImage(std::max(1u, width >> (i + 1u)), std::max(1u, height >> (i + 1u)), 1, kLightFormat, usage, VK_IMAGE_ASPECT_COLOR_BIT);
-+        facts = MakeImage(3u + static_cast<uint32_t>(kLights), 1, 1, kLightFormat, usage, VK_IMAGE_ASPECT_COLOR_BIT);
-+        factsBefore = MakeImage(3u + static_cast<uint32_t>(kLights), 1, 1, kLightFormat, usage, VK_IMAGE_ASPECT_COLOR_BIT);
++        facts = MakeImage(4u + static_cast<uint32_t>(kLights), 1, 1, kLightFormat, usage, VK_IMAGE_ASPECT_COLOR_BIT);
++        factsBefore = MakeImage(4u + static_cast<uint32_t>(kLights), 1, 1, kLightFormat, usage, VK_IMAGE_ASPECT_COLOR_BIT);
 +        // The windscreen's water is soft as well, but its drops and the blades have edges.
 +        const uint32_t glassDivide = std::max(1u, scale / 2u);
 +        glassLayer = MakeImage(target.width / glassDivide, target.height / glassDivide, 1, kColorFormat, usage, VK_IMAGE_ASPECT_COLOR_BIT);
@@ -7390,9 +7652,10 @@ index 0000000..516fe49
 +    Image &picture = target.color;
 +    const bool lit = effects.light > 0.0f || effects.shadows > 0.0f;
 +    const bool mirrors = effects.reflections > 0.0f;
-+    if (lit || mirrors || effects.glow > 0.0f)
++    if (lit || mirrors || effects.glow > 0.0f || effects.fog > 0.0f)
 +        EffectDraw(PassDepth, distances, {sceneDepth}, push(*sceneDepth, distances, 0));
-+    if (mirrors || effects.light > 0.0f || effects.glow > 0.0f)
++    const bool knowsFacts = mirrors || effects.light > 0.0f || effects.glow > 0.0f || effects.fog > 0.0f;
++    if (knowsFacts)
 +    {
 +        EffectDraw(PassGlow, glow[0], {&picture}, push(picture, glow[0], 0));
 +        EffectDraw(PassShrink, glow[1], {&glow[0]}, push(glow[0], glow[1], 0));
@@ -7424,7 +7687,7 @@ index 0000000..516fe49
 +    EffectPush compose = push(picture, distances, 0);
 +    if (!lit)
 +        compose.amount[0] = compose.amount[2] = 0.0f;
-+    EffectDraw(PassCompose, Spare(target), {&picture, lit ? &light : nullptr, lit || mirrors ? &distances : nullptr, effects.glow > 0.0f ? &glow[0] : nullptr, sceneDepth, mirrors ? &mirror : nullptr}, compose);
++    EffectDraw(PassCompose, Spare(target), {&picture, lit ? &light : nullptr, lit || mirrors ? &distances : nullptr, effects.glow > 0.0f ? &glow[0] : nullptr, sceneDepth, mirrors ? &mirror : nullptr, knowsFacts ? &facts : nullptr}, compose);
 +    std::swap(target.color, target.copy);
 +    target.copyCurrent = target.copyBent = false;
 +    if (!debris.empty() && ownCar.spacing > 0.0f)
@@ -8019,10 +8282,10 @@ index ec69e25..98ba887 100644
          PixelStorageTraits<P8>::Write(PageTableP8, data, bp, bw, x, y, value);
 diff --git a/ps2xRuntime/src/lib/gs/shaders/gs_draw.frag b/ps2xRuntime/src/lib/gs/shaders/gs_draw.frag
 new file mode 100644
-index 0000000..5945f32
+index 0000000..7c1616f
 --- /dev/null
 +++ b/ps2xRuntime/src/lib/gs/shaders/gs_draw.frag
-@@ -0,0 +1,82 @@
+@@ -0,0 +1,93 @@
 +#version 450
 +#extension GL_GOOGLE_include_directive : require
 +#include "gs_push.glsl"
@@ -8058,6 +8321,17 @@ index 0000000..5945f32
 +    float pick = floor(fract(sin(dot(tile, vec2(12.9898, 78.233))) * 43758.5453) * 4.0);
 +    vec2 inside = clamp(uv - tile, 0.5 / 256.0, 1.0 - 0.5 / 256.0);
 +    return textureGrad(uTarget, (inside + vec2(mod(pick, 2.0), floor(pick * 0.5))) * 0.5, dFdx(uv) * 0.5, dFdy(uv) * 0.5);
++}
++// How clear the view is up to this pixel. The game works it out at the corners of its large triangles, along the view
++// axis and with a hard start; here it follows the real distance of every pixel, starts softly, and noise hides the steps.
++float clearness()
++{
++    vec2 off = vec2(gl_FragCoord.x * pc.air.w - pc.view.x - 320.0, gl_FragCoord.y * pc.air.w - 240.0);
++    float away = 167772.16 / max(gl_FragCoord.z * 16777215.0 / 16.0, 1.0e-3) * sqrt(1.0 + dot(off, off) * pc.air.z);
++    float hidden = 1.0 - (pc.air.x + pc.air.y / max(away, 1.0)) / 255.0;
++    hidden = 0.5 * (hidden + sqrt(hidden * hidden + 0.01));
++    float grain = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) - 0.5;
++    return clamp(1.0 - hidden + grain / 160.0, 0.0, 1.0);
 +}
 +void main()
 +{
@@ -8097,7 +8371,7 @@ index 0000000..5945f32
 +    if (passes(c.a) == (pc.mode.w != 0))
 +        discard;
 +    if (pc.fog.w != 0.0)
-+        c.rgb = mix(pc.fog.rgb, c.rgb, vFog);
++        c.rgb = mix(pc.fog.rgb, c.rgb, pc.air.z > 0.0 ? clearness() : vFog);
 +    float C = pc.blend.z < -1.5 ? texelFetch(uTarget, ivec2(gl_FragCoord.xy), 0).a * 255.0 / 128.0 : pc.blend.z < 0.0 ? c.a / 128.0 : pc.blend.z;
 +    oColor = vec4(c.rgb / 255.0 * (pc.blend.x + pc.blend.y * C), c.a / 255.0);
 +    oFactor = vec4(C);
@@ -8144,10 +8418,10 @@ index 0000000..70d6bb9
 +}
 diff --git a/ps2xRuntime/src/lib/gs/shaders/gs_effects.frag b/ps2xRuntime/src/lib/gs/shaders/gs_effects.frag
 new file mode 100644
-index 0000000..3c777a3
+index 0000000..c7c5428
 --- /dev/null
 +++ b/ps2xRuntime/src/lib/gs/shaders/gs_effects.frag
-@@ -0,0 +1,888 @@
+@@ -0,0 +1,915 @@
 +#version 450
 +// The passes of the effects stage, one per value of PASS. They run when a 3D scene is complete, before the 2D overlay.
 +#define PASS_DEPTH 0   // distance along the view axis, at low resolution
@@ -8188,6 +8462,7 @@ index 0000000..3c777a3
 +layout(set=0, binding=4) readonly buffer Lights { Light lights[]; };
 +layout(location=0) out vec4 oColor;
 +
++const int kSkyFact = 51; // behind those of the 48 lights
 +const float kFar = 1.0e5;
 +const float kEffectsEnd = 2500.0; // the horizon and the sky take no light or shadow
 +
@@ -8221,13 +8496,26 @@ index 0000000..3c777a3
 +    return (1.0 - paint * pc.more.y) * smoothstep(mix(0.45, 0.16, pc.more.y), mix(0.95, 0.50, pc.more.y), top) * smoothstep(0.55, 0.95, (top - low) / max(top, 1.0e-3));
 +}
 +
++// The game's yellow arrows along the course: large sheets that blink from one picture to the next. They are drawn on the
++// scene, not in it, and must not light it, or the road flickers with them. The road still mirrors them.
++float arrowIn(vec3 c)
++{
++    float top = highest(c);
++    return smoothstep(0.06, 0.16, top) * (1.0 - smoothstep(0.18, 0.32, c.b / max(top, 1.0e-3))) * smoothstep(0.48, 0.60, c.g / max(top, 1.0e-3)) * smoothstep(0.85, 0.97, c.r / max(top, 1.0e-3));
++}
++
 +// 1 when the scene is dark; from the scene shrunk and linear.
 +float darkness(sampler2D colours)
 +{
-+    float mean = 0.0;
++    float mean = 0.0, seen = 1.0e-3;
 +    for (int i = 0; i < 16; ++i) // a lit window counts little, so the headlights do not follow the houses passing by
-+        mean += min(0.16, luma(textureLod(colours, vec2(0.14 + 0.24 * float(i % 4), (0.08 + 0.2 * float(i / 4)) * 480.0 / pc.view.z), 0.0).rgb)) / 16.0;
-+    return 1.0 - smoothstep(0.08, 0.125, mean);
++    {
++        vec3 c = textureLod(colours, vec2(0.14 + 0.24 * float(i % 4), (0.08 + 0.2 * float(i / 4)) * 480.0 / pc.view.z), 0.0).rgb;
++        float counts = 1.0 - arrowIn(c);
++        mean += min(0.16, luma(c)) * counts;
++        seen += counts;
++    }
++    return 1.0 - smoothstep(0.08, 0.125, mean / seen);
 +}
 +// Lit windows and signs in the dark, by how far they stand out.
 +float windowIn(vec3 c, float dark) { return dark * smoothstep(0.30, 0.75, luma(c)); }
@@ -8263,11 +8551,12 @@ index 0000000..3c777a3
 +}
 +
 +// Where the sky is brightest, as a place on the picture, from the scene shrunk and linear. z: how much it glares; w: how
-+// far the sun itself stands there, low and white in a warm sky. The game has no sun of its own, only a painted sky.
++// far the sun itself stands there, low and white in a warm sky. The game has no sun of its own, only a painted sky; one
++// that is warm all round without a white place in it (the evening in Europe) has none, or it would glare whichever way one drives.
 +vec4 sunOf(sampler2D colours, sampler2D distances, out vec3 colour)
 +{
 +    vec2 place = vec2(0.0);
-+    float weights = 0.0, warmth = 0.0, top = 0.0;
++    float weights = 0.0, warmth = 0.0, top = 0.0, second = 0.0; // the two brightest places: a lone one may be a lamp
 +    colour = vec3(0.0);
 +    for (int i = 0; i < 24; ++i)
 +    {
@@ -8275,19 +8564,22 @@ index 0000000..3c777a3
 +        if (textureLod(distances, uv, 0.0).r < kEffectsEnd * 2.0)
 +            continue;
 +        vec3 c = textureLod(colours, uv, 0.0).rgb;
++        if (arrowIn(c) > 0.3) // an arrow in front of the sky
++            continue;
 +        float l = luma(c), weight = l * l * l * l + 1.0e-6;
 +        place += uv * weight;
 +        colour += c * weight;
 +        warmth += clamp((c.r - c.b) / max(c.r, 1.0e-3), 0.0, 1.0) * weight;
 +        weights += weight;
++        second = max(second, min(top, l));
 +        top = max(top, l);
 +    }
 +    if (weights <= 0.0)
 +        return vec4(0.5, 0.2, 0.0, 0.0);
 +    colour /= weights;
-+    float low = smoothstep(0.18, 0.45, warmth / weights) * smoothstep(0.08, 0.22, top);
++    float warm = smoothstep(0.18, 0.45, warmth / weights), low = warm * smoothstep(0.65, 0.90, second);
 +    colour = colour / max(highest(colour), 1.0e-3);
-+    return vec4(place / weights, max(low, 0.45 * smoothstep(0.45, 0.75, top)), low * smoothstep(0.55, 0.85, top));
++    return vec4(place / weights, max(low, 0.45 * (1.0 - warm) * smoothstep(0.45, 0.75, top)), low);
 +}
 +
 +// Light in the air under the street lamps, seen in rain and fog.
@@ -8376,7 +8668,7 @@ index 0000000..3c777a3
 +            if (there > kEffectsEnd)
 +                continue;
 +            vec3 v = placeOf(uv, there) - p, c = textureLod(uSecond, uv, 0.0).rgb;
-+            c *= 1.0 + 2.5 * windowIn(c * 1.5, dark); // shrunk, a window is dimmer than it is
++            c *= (1.0 + 2.5 * windowIn(c * 1.5, dark)) * (1.0 - arrowIn(c)); // shrunk, a window is dimmer than it is
 +            float size = r / pc.view.w * w; // what a sample stands for grows with its distance
 +            light += c * max(0.0, dot(normalize(v), n)) * size * size / (dot(v, v) + size * size);
 +        }
@@ -8466,9 +8758,12 @@ index 0000000..3c777a3
 +        float glare = 0.0;
 +        vec2 toSun = (sun.xy - vUv) * vec2(pc.view.y / pc.view.z, 1.0);
 +        float near = exp(-dot(toSun, toSun) * 5.0);
++        // The painted sky around the sun is white already; blooming in full as well it would swallow the street ahead.
++        if (w >= kEffectsEnd * 2.0)
++            white *= 1.0 - 0.85 * min(sun.w, 1.0);
 +        if (sun.z > 0.0 && w >= kEffectsEnd * 2.0) // the sky itself, brightest around the sun
-+            glare = sun.z * sunAmount() * 0.09 * near * smoothstep(0.15, 0.6, luma(c));
-+        c *= max(max(lampIn(c) * mix(0.5, 1.8, pc.more.y), white), glare);
++            glare = sun.z * sunAmount() * 0.03 * near * smoothstep(0.15, 0.6, luma(c));
++        c *= max(max(lampIn(c) * mix(0.5, 1.8, pc.more.y), white), glare) * (1.0 - arrowIn(c));
 +        if (sun.z > 0.0)
 +        {
 +            // Rays: how much bright sky lies on the way to the sun, seen past what stands in front of it.
@@ -8479,7 +8774,7 @@ index 0000000..3c777a3
 +                through += step(kEffectsEnd * 2.0, textureLod(uSecond, uv, 0.0).r) * (1.0 - float(i) * 0.06);
 +            }
 +            // (they show against what is darker than the sky: full sky ahead leaves nothing to see through)
-+            c += sunColour * (through / 10.0 * (1.0 - through / 10.0) * 4.0 * near * 0.07 * sun.z * sunAmount() * (1.0 - smoothstep(0.2, 0.7, luma(seen))));
++            c += sunColour * (through / 10.0 * (1.0 - through / 10.0) * 4.0 * near * 0.045 * sun.z * sunAmount() * (1.0 - smoothstep(0.2, 0.7, luma(seen))));
 +        }
 +        if (pc.more.z > 0.0)
 +            c *= step(12.0, w); // the player's own car is no lamp, however red
@@ -8628,7 +8923,14 @@ index 0000000..3c777a3
 +    int i = int(gl_FragCoord.x);
 +    vec3 sunColour = vec3(0.0);
 +    vec4 sun = (i == 1 || i == 2) && sunAmount() > 0.0 ? sunOf(uSecond, uFirst, sunColour) : vec4(0.0);
-+    oColor = i == 0 ? vec4(darkness(uSecond)) : i == 1 ? sun : i == 2 ? vec4(sunColour, 0.0) : vec4(i - 3 < pc.mode.x ? shown(lights[i - 3].place.xyz, uFirst) : 0.0);
++    vec4 sky = vec4(0.0);
++    for (int k = 0; i == kSkyFact && k < 12; ++k) // the mist takes this colour; what stands in front of the sky hardly counts
++    {
++        vec2 uv = vec2((0.5 + float(k)) / 12.0, 0.10 * 480.0 / pc.view.z);
++        vec3 c = textureLod(uSecond, uv, 0.0).rgb;
++        sky += vec4(c, 1.0) * (1.0 - arrowIn(c) + 1.0e-4) * (textureLod(uFirst, uv, 0.0).r < kEffectsEnd * 2.0 ? 0.02 : 1.0);
++    }
++    oColor = i == kSkyFact ? vec4(sky.rgb / sky.a, 1.0) : i == 0 ? vec4(darkness(uSecond)) : i == 1 ? sun : i == 2 ? vec4(sunColour, 0.0) : vec4(i - 3 < pc.mode.x ? shown(lights[i - 3].place.xyz, uFirst) : 0.0);
 +    // Darkness and sun come from a few samples of the picture, and a house or a post passing one of them would switch
 +    // the headlights or the sun's sheen on the road for a single picture: they follow over about a quarter of a second.
 +    vec4 before = texelFetch(uThird, ivec2(i, 0), 0);
@@ -8638,8 +8940,8 @@ index 0000000..3c777a3
 +        float dark = texelFetch(uThird, ivec2(0, 0), 0).r;
 +        oColor *= max(max(pc.more.y, isnan(dark) ? 0.0 : clamp(dark, 0.0, 1.0)), smoothstep(0.10, 0.30, pc.air.x));
 +    }
-+    if (i < 3 && !any(isnan(before)) && !any(isinf(before)))
-+        oColor = mix(clamp(before, 0.0, 4.0), oColor, 0.2);
++    if ((i < 3 || i == kSkyFact) && !any(isnan(before)) && !any(isinf(before)))
++        oColor = mix(clamp(before, 0.0, 4.0), oColor, i == kSkyFact ? 0.05 : 0.2);
 +}
 +
 +#elif PASS == PASS_LAYER
@@ -8873,6 +9175,7 @@ index 0000000..3c777a3
 +// uFirst: the scene, uSecond: light and openness, uThird: low distances, uFourth: glow, uDepth: full resolution, uMirror: what the road reflects
 +layout(set=0, binding=5) uniform sampler2D uDepth;
 +layout(set=0, binding=6) uniform sampler2D uMirror;
++layout(set=0, binding=7) uniform sampler2D uFacts;
 +
 +vec3 scene(vec2 uv)
 +{
@@ -8919,9 +9222,7 @@ index 0000000..3c777a3
 +vec3 mist(vec3 l, float w, float inAir)
 +{
 +    // Thick fog by how strong the game's is; under a warm sky a thin mist in the colour of that sky.
-+    vec3 sky = vec3(0.0);
-+    for (int i = 0; i < 6; ++i)
-+        sky += toLinear(texture(uFirst, vec2((0.5 + float(i)) / 6.0, 0.10 * 480.0 / pc.view.z)).rgb) / 6.0;
++    vec3 sky = texelFetch(uFacts, ivec2(kSkyFact, 0), 0).rgb;
 +    float warm = smoothstep(0.18, 0.45, (sky.r - sky.b) / max(sky.r, 1.0e-3)) * min(sunAmount(), 1.0);
 +    float amount = float(pc.mode.w >> 24) * 0.01 * mix(smoothstep(0.10, 0.30, pc.air.x), 0.16 * smoothstep(0.04, 0.10, pc.air.x), warm);
 +    vec3 colour = mix(toLinear(vec3(pc.mode.w & 255, (pc.mode.w >> 8) & 255, (pc.mode.w >> 16) & 255) / 255.0), sky * 0.6, warm);
@@ -9090,10 +9391,10 @@ index 0000000..1681484
 +}
 diff --git a/ps2xRuntime/src/lib/gs/shaders/gs_push.glsl b/ps2xRuntime/src/lib/gs/shaders/gs_push.glsl
 new file mode 100644
-index 0000000..1e73acc
+index 0000000..6a6e170
 --- /dev/null
 +++ b/ps2xRuntime/src/lib/gs/shaders/gs_push.glsl
-@@ -0,0 +1,11 @@
+@@ -0,0 +1,12 @@
 +// The same block for both stages; GSHdVulkanRenderer fills it for every draw.
 +layout(push_constant) uniform Push
 +{
@@ -9104,6 +9405,7 @@ index 0000000..1e73acc
 +    vec4 fog;     // colour; w: fogged
 +    ivec4 mode;   // textured (2: with windows that shine, 3: with windows to darken), function, texture alpha, 0 = draw what passes the alpha test / 1 = draw what fails
 +    ivec4 wrap;   // wrap u, wrap v, alpha test's function, its reference
++    vec4 air;     // fog of the renderer's own: clear share (x + y / distance) / 255; z: 1 / focal length squared, 0: the game's fog; w: logical pixels per pixel
 +} pc;
 diff --git a/ps2xRuntime/src/lib/ps2_audio_stream.cpp b/ps2xRuntime/src/lib/ps2_audio_stream.cpp
 index 70af41d..9ed82d3 100644
