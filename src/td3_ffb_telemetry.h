@@ -62,7 +62,7 @@ namespace td3
         double m_lostAt = -1, m_quietUntil = 0; // seit wann es fehlt (-1: es ist da); bis wann nach einem Sprung kein Stoß zählt
         float m_kick = 0, m_kickTime = 1, m_kickLength = 0, m_hold = 0, m_holdTarget = 0, m_shift = 0, m_shiftSign = 1;
         float m_revs = 0, m_revPush = 0, m_revPushTarget = 0;
-        float m_rough = 0, m_roughTarget = 0, m_engineAmp = 0, m_engineHz = 30, m_limiter = 0, m_brakeAmp = 0, m_spin = 0;
+        float m_rough = 0, m_roughTarget = 0, m_engineAmp = 0, m_engine = 0, m_engineHz = 30, m_limiter = 0, m_limit = 0, m_brakeAmp = 0, m_spin = 0;
         double m_phEngine = 0, m_phRough = 0, m_phLimit = 0, m_phBrake = 0, m_phSpin = 0;
         float m_wallTime = 0;
         bool m_wallHit = false; // die letzte Berührung war eine Wand

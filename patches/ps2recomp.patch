@@ -2006,10 +2006,10 @@ index f7274a9..7daac6d 100644
  };
 diff --git a/ps2xRuntime/include/runtime/gs/gs_hd.h b/ps2xRuntime/include/runtime/gs/gs_hd.h
 new file mode 100644
-index 0000000..9b00913
+index 0000000..29a151d
 --- /dev/null
 +++ b/ps2xRuntime/include/runtime/gs/gs_hd.h
-@@ -0,0 +1,313 @@
+@@ -0,0 +1,319 @@
 +#pragma once
 +
 +// High resolution rendering of the GS command stream. The recorder runs where the CPU backend would
@@ -2020,6 +2020,7 @@ index 0000000..9b00913
 +#include "runtime/gs/gs_types.h"
 +
 +#include <array>
++#include <atomic>
 +#include <chrono>
 +#include <condition_variable>
 +#include <cstdint>
@@ -2189,6 +2190,7 @@ index 0000000..9b00913
 +    std::unique_ptr<GSHdFrame> Pop();
 +    // True when a frame is waiting, at the latest after the given time.
 +    bool Wait(std::chrono::microseconds limit);
++    std::atomic<bool> wide{false}; // the renderer shows a picture wider than 4:3
 +
 +private:
 +    std::mutex m_mutex;
@@ -2247,6 +2249,7 @@ index 0000000..9b00913
 +    void EmitVertices(const GSPrimitiveBatch &batch, Target &target);
 +    void CloseHud();
 +    void WidenOwnCar();
++    void MeasureBonnet(size_t begin, size_t end);
 +    void CoverSight(const GSDrawState &state, uint32_t firstVertex, uint64_t texture);
 +
 +    std::shared_ptr<GSHdQueue> m_queue;
@@ -2280,6 +2283,9 @@ index 0000000..9b00913
 +    GSHdTargetKey m_ownCarTarget{};
 +    bool m_ownCarOpen = false; // the last list ended in the middle of the player's car
 +    bool m_insideCar = false;  // the camera sits in the player's car
++    uint64_t m_bonnetTexture = 0, m_bonnetSeen = 0; // of the car measured last, and when it was on show
++    float m_bonnetEnd = 0.0f, m_bonnetWider = 1.0f;
++    uint32_t m_bonnetSteady = 0;
 +    bool m_hudGrew = false;
 +    std::vector<HudRect> m_hudRects;
 +
@@ -3778,10 +3784,10 @@ index 010bda4..d919185 100644
      {
 diff --git a/ps2xRuntime/src/lib/gs/gs_hd_recorder.cpp b/ps2xRuntime/src/lib/gs/gs_hd_recorder.cpp
 new file mode 100644
-index 0000000..e4efcd9
+index 0000000..edfd13a
 --- /dev/null
 +++ b/ps2xRuntime/src/lib/gs/gs_hd_recorder.cpp
-@@ -0,0 +1,831 @@
+@@ -0,0 +1,880 @@
 +#include "runtime/gs/gs_hd.h"
 +#include "runtime/gs/gs_texel.h"
 +#include "runtime/gs/gs_texture_page_cache.h"
@@ -3805,6 +3811,13 @@ index 0000000..e4efcd9
 +    constexpr float kInsideQ = 0.2f;
 +    constexpr float kOutsideQ = 0.02f;
 +    constexpr uint64_t kOpaqueTest = 0x7081Fu; // the pixel test of the cars' opaque parts
++    // Where most bonnets meet the driver's pillar, on the line along the top of the dashboard. Those of the pick-up and the
++    // off-roader end between the other two and leave a gap, which a wide picture makes wider still.
++    constexpr float kBonnetLine = 400.0f, kBonnetEnd = 572.0f, kShortFrom = 440.0f, kShortTo = 520.0f;
++    constexpr float kBonnetQ = 0.6f; // anything nearer is the car's frame around the driver
++    constexpr float kBonnetAbove = 10.0f; // what does not rise above the line by this much lies under the bonnet
++    constexpr uint32_t kBonnetSteady = 30u; // pictures it has to stay in place before the measure is final
++    constexpr uint64_t kNextRace = 600u;    // pictures without the view from inside
 +    // Vblanks an unused texture stays on the GPU.
 +    constexpr uint64_t kTextureLifetime = 1800u;
 +    // Lists waiting for the window's thread before the oldest loses its primitives (a window being dragged).
@@ -4439,6 +4452,39 @@ index 0000000..e4efcd9
 +    }
 +}
 +
++// How much wider the bonnet has to be to reach the driver's pillar. It is measured once per race: later a dent may move it.
++void GSHdRecorder::MeasureBonnet(size_t begin, size_t end)
++{
++    const std::vector<GSHdOp> &ops = m_frame->ops;
++    if (m_bonnetTexture != ops[begin].texture || m_frameNumber - m_bonnetSeen > kNextRace)
++        m_bonnetSteady = 0u;
++    m_bonnetTexture = ops[begin].texture;
++    m_bonnetSeen = m_frameNumber;
++    if (m_bonnetSteady >= kBonnetSteady)
++        return;
++    float right = 0.0f;
++    for (size_t i = begin; i < end; ++i)
++    {
++        if (ops[i].kind != GSHdOp::Kind::Draw)
++            continue;
++        for (uint32_t v = 0; v + 3u <= ops[i].vertexCount; v += 3u)
++        {
++            const GSHdVertex *corner = &m_frame->vertices[ops[i].firstVertex + v];
++            if (std::max({corner[0].q, corner[1].q, corner[2].q}) > kBonnetQ || std::min({corner[0].y, corner[1].y, corner[2].y}) > kBonnetLine - kBonnetAbove)
++                continue;
++            for (uint32_t c = 0; c < 3u; ++c)
++            {
++                const GSHdVertex &a = corner[c], &b = corner[(c + 1u) % 3u];
++                if ((a.y < kBonnetLine) != (b.y < kBonnetLine))
++                    right = std::max(right, a.x + (b.x - a.x) * (kBonnetLine - a.y) / (b.y - a.y));
++            }
++        }
++    }
++    m_bonnetSteady = std::fabs(right - m_bonnetEnd) < 2.0f ? m_bonnetSteady + 1u : 0u;
++    m_bonnetEnd = right;
++    m_bonnetWider = right > kShortFrom && right < kShortTo ? kBonnetEnd / right : 1.0f;
++}
++
 +// The cockpit's frame is a 2D picture as wide as the screen, so the player's car around it, bonnet and pillars, has to be
 +// as wide too. It is the last car drawn, in one go, and the only one whose opaque parts are drawn without blending.
 +void GSHdRecorder::WidenOwnCar()
@@ -4471,10 +4517,19 @@ index 0000000..e4efcd9
 +        m_ownCarOpen = end == ops.size();
 +        m_ownCarTarget = target;
 +        if (starts && !m_ownCarOpen)
++        {
 +            m_insideCar = nearest >= kInsideQ && farthest >= kOutsideQ;
++            if (m_insideCar)
++                MeasureBonnet(begin, end);
++        }
++        const float wider = m_queue->wide ? m_bonnetWider : 1.0f;
 +        for (size_t i = begin; m_insideCar && farthest >= kOutsideQ && i < end; ++i)
 +            for (uint32_t v = 0; draws(ops[i]) && v < ops[i].vertexCount; ++v)
-+                vertices[ops[i].firstVertex + v].anchor = GSHdVertex::Stretch;
++            {
++                GSHdVertex &vertex = vertices[ops[i].firstVertex + v];
++                vertex.anchor = GSHdVertex::Stretch;
++                vertex.x *= wider; // away from the left edge, which these bonnets reach
++            }
 +        begin = end;
 +    }
 +}
@@ -4615,10 +4670,10 @@ index 0000000..e4efcd9
 +}
 diff --git a/ps2xRuntime/src/lib/gs/gs_hd_renderer.cpp b/ps2xRuntime/src/lib/gs/gs_hd_renderer.cpp
 new file mode 100644
-index 0000000..8a29ba4
+index 0000000..71f696b
 --- /dev/null
 +++ b/ps2xRuntime/src/lib/gs/gs_hd_renderer.cpp
-@@ -0,0 +1,829 @@
+@@ -0,0 +1,830 @@
 +#include "runtime/gs/gs_hd.h"
 +
 +#if !defined(PLATFORM_VITA)
@@ -5331,6 +5386,7 @@ index 0000000..8a29ba4
 +    const uint32_t scale = std::clamp(m_settings.scale, 1u, 8u);
 +    const float width = static_cast<float>(gl.displayHeight) * PictureAspect();
 +    const float margin = std::clamp(std::round((width - kPictureWidth) * 0.5f), 0.0f, kMaxMargin);
++    m_queue->wide = margin > 0.0f;
 +    const bool resized = scale != gl.scale || margin != gl.margin;
 +    const bool redraw = resized || m_settings.hudEdgePercent != gl.hudEdgePercent || m_settings.anisotropy != gl.anisotropy;
 +
@@ -5545,10 +5601,10 @@ index 0000000..4c7a57e
 +}
 diff --git a/ps2xRuntime/src/lib/gs/gs_hd_vulkan.cpp b/ps2xRuntime/src/lib/gs/gs_hd_vulkan.cpp
 new file mode 100644
-index 0000000..fa51f77
+index 0000000..11f7b9a
 --- /dev/null
 +++ b/ps2xRuntime/src/lib/gs/gs_hd_vulkan.cpp
-@@ -0,0 +1,2956 @@
+@@ -0,0 +1,2957 @@
 +#if defined(_WIN32)
 +#define VK_USE_PLATFORM_WIN32_KHR
 +#endif
@@ -8327,6 +8383,7 @@ index 0000000..fa51f77
 +    const uint32_t scale = std::clamp(m_settings.scale, 1u, 8u);
 +    const float width = static_cast<float>(vk.displayHeight) * PictureAspect();
 +    const float margin = std::clamp(std::round((width - kPictureWidth) * 0.5f), 0.0f, kMaxMargin);
++    m_queue->wide = margin > 0.0f;
 +    const bool redraw = scale != vk.scale || margin != vk.margin || m_settings.hudEdgePercent != vk.hudEdgePercent || m_settings.anisotropy != vk.anisotropy || !(m_settings.effects == vk.effects);
 +
 +    std::unique_ptr<GSHdFrame> frame = m_queue->Pop();

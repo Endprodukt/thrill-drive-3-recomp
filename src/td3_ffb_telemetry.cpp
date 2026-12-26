@@ -61,14 +61,15 @@ namespace td3
         const float slow = 1.0f - std::min(1.0f, t.speed / 30.0f);
 
         // Motor: das Brummen folgt der Drehzahl (tief genug, dass ein Lenkrad es zeigt); im Stand mit Gas (Start) schüttelt
-        // es kräftig, das Drehmoment des Motors kippt das Lenkrad etwas zur Seite, jeder Gasstoß ruckt, am Begrenzer schnarrt es
-        m_engineHz = std::clamp(static_cast<float>(t.rpm) / 120.0f, 8.0f, 45.0f);
-        m_engineAmp = m_c.engine * 0.08f * (0.3f + 0.7f * t.revs) + m_c.rev * 0.16f * slow * t.revs * (0.4f + 0.6f * t.throttle);
-        m_revPushTarget = m_c.rev * 0.22f * slow * std::max(0.0f, t.revs - 0.1f);
+        // es, das Drehmoment des Motors kippt das Lenkrad etwas zur Seite, jeder Gasstoß ruckt, am Begrenzer brummt es. Alles rund
+        // und weich einsetzend: ein Rechteck am Begrenzer und schnelleres Zittern fühlten sich spitz an
+        m_engineHz = std::clamp(static_cast<float>(t.rpm) / 160.0f, 8.0f, 34.0f);
+        m_engineAmp = m_c.engine * 0.06f * (0.3f + 0.7f * t.revs) + m_c.rev * 0.11f * slow * t.revs * (0.4f + 0.6f * t.throttle);
+        m_revPushTarget = m_c.rev * 0.16f * slow * std::max(0.0f, t.revs - 0.1f);
         if (t.revs - m_revs > 0.06f && slow > 0.5f)
-            jolt(std::min(1.0f, (t.revs - m_revs) * 3.0f) * 0.35f * m_c.rev, 9, 7);
+            jolt(std::min(1.0f, (t.revs - m_revs) * 3.0f) * 0.2f * m_c.rev, 6, 7);
         m_revs = t.revs;
-        m_limiter = t.revs > 0.97f && t.throttle > 0.5f ? m_c.rev * 0.12f : 0.0f;
+        m_limiter = t.revs > 0.97f && t.throttle > 0.5f ? m_c.rev * 0.06f : 0.0f;
         m_brakeAmp = t.brake > 0.3f && t.speed > 25 ? m_c.brake * 0.08f * t.brake * std::min(1.0f, t.speed / 100.0f) : 0.0f;
         // Dämpfung: im Stand schwer, in Fahrt mit der Geschwindigkeit wachsend
         m_damper = std::clamp(m_c.standstill * 0.4f * slow + m_c.damping * (0.15f + 0.2f * std::min(1.0f, m_speedN)), 0.0f, 1.0f);
@@ -238,6 +239,8 @@ namespace td3
         m_lat = follow(m_lat, m_latTarget, dt, 0.15f);
         m_light = follow(m_light, std::min(0.8f, m_lightTarget * m_c.traction), dt, 0.1f);
         m_hold = follow(m_hold, m_holdTarget, dt, 0.05f);
+        m_engine = follow(m_engine, m_engineAmp, dt, 0.12f);
+        m_limit = follow(m_limit, m_limiter, dt, 0.12f);
         m_rough = follow(m_rough, m_roughTarget * m_c.surface, dt, 0.25f);
 
         // Rückstellkraft: zur Fahrtrichtung der Vorderräder, aus der Mitte stetig wachsend und mit der Geschwindigkeit schwerer
@@ -266,12 +269,12 @@ namespace td3
         }
         // Motor, Begrenzer, Untergrund, Bremse, durchdrehende Räder
         m_phEngine = std::fmod(m_phEngine + dt * m_engineHz, 1.0);
-        m_phLimit = std::fmod(m_phLimit + dt * 55.0, 1.0);
+        m_phLimit = std::fmod(m_phLimit + dt * 40.0, 1.0);
         m_phRough = std::fmod(m_phRough + dt * (10.0 + 14.0 * m_speedN), 1.0); // tief und rund, kein Prasseln
         m_phBrake = std::fmod(m_phBrake + dt * 17.0, 1.0);
         m_phSpin = std::fmod(m_phSpin + dt * 32.0, 1.0);
-        vib += m_engineAmp * static_cast<float>(std::sin(m_phEngine * 2 * kPi));
-        vib += m_limiter * (m_phLimit < 0.5 ? 1.0f : -1.0f);
+        vib += m_engine * static_cast<float>(std::sin(m_phEngine * 2 * kPi));
+        vib += m_limit * static_cast<float>(std::sin(m_phLimit * 2 * kPi));
         vib += m_rough * static_cast<float>(std::sin(m_phRough * 2 * kPi));
         vib += m_brakeAmp * static_cast<float>(std::sin(m_phBrake * 2 * kPi));
         vib += m_spin * static_cast<float>(std::sin(m_phSpin * 2 * kPi));
