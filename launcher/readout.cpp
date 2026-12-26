@@ -1,5 +1,6 @@
 #include "readout.h"
 
+#ifdef _WIN32
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
@@ -8,6 +9,16 @@
 #include <iphlpapi.h>
 #include <winioctl.h>
 #include <psapi.h>
+#else
+#include <cerrno>
+#include <csignal>
+#include <cstdlib>
+#include <fcntl.h>
+#include <sys/prctl.h>
+#include <sys/uio.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#endif
 
 #include "sinfl.h"
 
@@ -17,6 +28,7 @@
 #include <cstring>
 #include <fstream>
 #include <stdexcept>
+#include <thread>
 
 namespace fs = std::filesystem;
 
@@ -257,6 +269,7 @@ namespace
 
     // Das Festplattenabbild als Datei mit Lücken: 40 GB groß, belegt aber nur, was wirklich darauf steht
     void writeDisk(const fs::path &chd, const fs::path &target, td3::InstallProgress &progress)
+#ifdef _WIN32
     {
         const HANDLE file = CreateFileW(target.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
         if (file == INVALID_HANDLE_VALUE)
@@ -286,6 +299,35 @@ namespace
         }
         CloseHandle(file);
     }
+#else
+    {
+        const int file = ::open(target.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
+        if (file < 0)
+            fail("could not create the temporary disk image");
+        try
+        {
+            const uint64_t size = td3::expandDisk(chd, progress, [&](uint64_t at, const uint8_t *data, size_t n) {
+                while (n)
+                {
+                    const ssize_t wrote = ::pwrite(file, data, n, static_cast<off_t>(at));
+                    if (wrote < 0 && errno == EINTR)
+                        continue;
+                    if (wrote <= 0)
+                        fail("could not write (disk full?)");
+                    at += static_cast<uint64_t>(wrote), data += wrote, n -= static_cast<size_t>(wrote);
+                }
+            });
+            if (::ftruncate(file, static_cast<off_t>(size)) != 0)
+                fail("the drive of the game's folder does not take files of 40 GB with holes (use ext4 or btrfs)");
+        }
+        catch (...)
+        {
+            ::close(file);
+            throw;
+        }
+        ::close(file);
+    }
+#endif
 
     std::string text(const fs::path &path)
     {
@@ -296,6 +338,7 @@ namespace
     // Das Spiel startet nur mit eingebauter Netzwerkkarte. An die Loopback-Schnittstelle gebunden, erreicht sie niemanden,
     // die Windows-Firewall fragt nicht nach, und es geht auch ohne Netzwerkverbindung.
     std::string loopbackAdapter()
+#ifdef _WIN32
     {
         ULONG size = 0;
         GetAdaptersAddresses(AF_UNSPEC, 0, nullptr, nullptr, &size);
@@ -308,6 +351,11 @@ namespace
                 return adapter->AdapterName;
         fail("Windows reports no loopback interface (127.0.0.1)");
     }
+#else
+    {
+        return "lo";
+    }
+#endif
 
     // Der Fork liegt dem Paket als eine Datei bei (ein ZIP mit nur dem, was dieser eine Lauf braucht) und wird für den
     // Lauf in den Arbeitsordner gepackt, der danach wieder verschwindet.
@@ -357,8 +405,15 @@ namespace
                                 "[DEV9/Hdd]\nHddEnable = true\nHddFile = " + text(work / "disk.img") + "\nHddIdFile = " + text(work / "ps2_hdd_id") + "\n"
                                 "[Python2/System]\nIlinkIdFile = " + text(work / "ps2_nvram") + "\n"
                                 "[Python2/Game]\nDongleBlackFile = " + text(work / "ds2430_black_gmd44jaa.bin") + "\nDIPSW2 = true\nGameType = 4\n";
+#ifdef _WIN32
         writeFile(emulator / "inis/PCSX2.ini", ini.data(), ini.size());
+#else
+        writeFile(emulator / "home/PCSX2/inis/PCSX2.ini", ini.data(), ini.size()); // (XDG_CONFIG_HOME, siehe Emulator)
+#endif
     }
+
+#ifdef _WIN32
+    constexpr std::chrono::milliseconds kPause{10};
 
     class Emulator
     {
@@ -390,6 +445,8 @@ namespace
         Emulator &operator=(const Emulator &) = delete;
 
         bool running() const { return WaitForSingleObject(m_process.hProcess, 0) == WAIT_TIMEOUT; }
+
+        void hold(bool) const {}
 
         bool read(uint64_t address, void *to, size_t size) const
         {
@@ -445,6 +502,113 @@ namespace
         HANDLE m_job = nullptr;
         PROCESS_INFORMATION m_process{};
     };
+#else
+    // Der Stand gleich nach dem Laden besteht nur Millisekunden.
+    constexpr std::chrono::milliseconds kPause{1};
+
+    class Emulator
+    {
+    public:
+        Emulator(const fs::path &folder, const fs::path &log)
+        {
+            const fs::path exe = folder / "usr/bin/pcsx2-qt", home = folder / "home";
+            std::error_code ec;
+            fs::permissions(exe, fs::perms::owner_all, ec);
+            // Ohne Fenster (Qts Plugin "offscreen") und mit eigenem Einstellungsordner. Die Umgebung entsteht vor fork():
+            // im Kind darf bis execve nichts mehr Speicher anfordern.
+            std::vector<std::string> values;
+            for (char **e = environ; *e; ++e)
+                if (const std::string v = *e; !v.starts_with("LD_") && !v.starts_with("QT_") && !v.starts_with("XDG_CONFIG_HOME=") && !v.starts_with("HOME="))
+                    values.push_back(v);
+            values.push_back("QT_QPA_PLATFORM=xcb");
+            values.push_back("LD_PRELOAD=" + text(folder / "stand_ins.so"));
+            values.push_back("HOME=" + text(home));
+            values.push_back("XDG_CONFIG_HOME=" + text(home));
+            std::vector<char *> environment;
+            for (std::string &v : values)
+                environment.push_back(v.data());
+            environment.push_back(nullptr);
+            std::string program = text(exe), logName = text(log), start = text(folder), bios = "-bios";
+            char *arguments[] = {program.data(), bios.data(), nullptr};
+            const pid_t parent = ::getpid();
+            m_pid = ::fork();
+            if (m_pid == 0)
+            {
+                ::prctl(PR_SET_PDEATHSIG, SIGKILL); // endet mit uns
+                ::setpgid(0, 0);
+                if (const int nowhere = ::open("/dev/null", O_RDONLY); nowhere >= 0)
+                    ::dup2(nowhere, 0);
+                if (const int output = ::open(logName.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644); output >= 0)
+                    ::dup2(output, 1), ::dup2(output, 2);
+                if (::getppid() == parent && ::chdir(start.c_str()) == 0)
+                    ::execve(program.c_str(), arguments, environment.data());
+                ::_exit(127);
+            }
+            if (m_pid < 0)
+                fail("the bundled PCSX2 could not be started");
+        }
+        ~Emulator()
+        {
+            if (m_pid <= 0)
+                return;
+            ::kill(-m_pid, SIGKILL);
+            ::kill(m_pid, SIGKILL);
+            ::waitpid(m_pid, nullptr, 0);
+        }
+        Emulator(const Emulator &) = delete;
+        Emulator &operator=(const Emulator &) = delete;
+
+        bool running()
+        {
+            if (m_pid > 0 && ::waitpid(m_pid, nullptr, WNOHANG) == m_pid)
+                m_pid = 0;
+            return m_pid > 0;
+        }
+
+        // Hält die Maschine an, solange gelesen wird
+        void hold(bool on) const
+        {
+            if (m_pid > 0)
+                ::kill(m_pid, on ? SIGSTOP : SIGCONT);
+        }
+
+        bool read(uint64_t address, void *to, size_t size) const
+        {
+            const iovec own{to, size}, other{reinterpret_cast<void *>(address), size};
+            return m_pid > 0 && ::process_vm_readv(m_pid, &own, 1, &other, 1, 0) == static_cast<ssize_t>(size);
+        }
+
+        // Der Fork hält den Speicher der Maschine in einem gemeinsamen Speicherbereich "pcsx2_<pid>": vorn der des EE,
+        // ab 64 MB der des IOP (HostMemoryMap in seinem System.h).
+        bool findMemory()
+        {
+            constexpr uint64_t kIopAt = 0x4000000;
+            std::ifstream maps("/proc/" + std::to_string(m_pid) + "/maps");
+            const std::string name = "pcsx2_" + std::to_string(m_pid);
+            // Der Fork schützt einzelne Seiten, der Bereich zerfällt dadurch in viele Zeilen; er kann auch mehrfach eingeblendet
+            // sein. Gesucht ist der Anfang, zu dem beide Teile gehören.
+            std::vector<uint64_t> starts;
+            ee = iop = 0;
+            for (std::string line; !ee && std::getline(maps, line);)
+            {
+                unsigned long long from = 0, to = 0, offset = 0;
+                if (line.find(name) == std::string::npos || std::sscanf(line.c_str(), "%llx-%llx %*s %llx", &from, &to, &offset) != 3)
+                    continue;
+                const uint64_t start = from - offset;
+                if (offset == 0)
+                    starts.push_back(start);
+                if (offset <= kIopAt && offset + (to - from) > kIopAt && std::find(starts.begin(), starts.end(), start) != starts.end())
+                    ee = start, iop = start + kIopAt;
+            }
+            return ee && iop;
+        }
+
+        uint64_t ee = 0, iop = 0;
+
+    private:
+        pid_t m_pid = -1;
+    };
+#endif
 
     struct Readout
     {
@@ -460,7 +624,7 @@ namespace
         const auto pause = [&] {
             if (progress.cancel)
                 fail("cancelled");
-            Sleep(10);
+            std::this_thread::sleep_for(kPause);
             return Clock::now() < end && emulator.running();
         };
         while (!emulator.findMemory())
@@ -470,14 +634,18 @@ namespace
         do
         {
             uint8_t mark[4]{}, ctors[4]{};
-            if ((out.loaded.empty() || out.running.empty()) && emulator.read(emulator.ee + kApp, mark, 4) && std::memcmp(mark, "MWo3", 4) == 0 &&
-                emulator.read(emulator.ee + kCtors, ctors, 4) && get<uint32_t>(Bytes(ctors, ctors + 4), 0) && emulator.read(emulator.ee, ee.data(), ee.size()))
+            const bool found = (out.loaded.empty() || out.running.empty()) && emulator.read(emulator.ee + kApp, mark, 4) && std::memcmp(mark, "MWo3", 4) == 0;
+            if (found)
+                emulator.hold(true);
+            if (found && emulator.read(emulator.ee + kCtors, ctors, 4) && get<uint32_t>(Bytes(ctors, ctors + 4), 0) && emulator.read(emulator.ee, ee.data(), ee.size()))
             {
                 if (out.loaded.empty() && crc32(ee.data() + kTextEnd, kDataEnd - kTextEnd) == kDataCrc)
                     out.loaded = ee;
                 if (out.running.empty() && crc32(ee.data() + kApp, kTextEnd - kApp) == kTextCrc)
                     out.running = ee;
             }
+            if (found)
+                emulator.hold(false);
             if (out.modules.size() < std::size(kModules) && emulator.read(emulator.iop, iop.data(), iop.size()))
                 for (size_t at = 0; at + 4 <= iop.size(); at += 4)
                     if (get<uint32_t>(iop, at) == 0x464c457f)
@@ -542,13 +710,19 @@ namespace td3
             for (const bool fast : {true, false})
             {
                 writeSettings(emulator, work, fast);
-                Emulator machineRun(emulator, log);
-                watch(machineRun, out, std::chrono::seconds(fast ? 90 : 240), progress);
+                // Der Fork stürzt auf einem ausgelasteten Rechner manchmal gleich beim Start ab: dann noch einmal.
+                for (int start = 0; start < 10 && !out.complete(); ++start)
+                {
+                    Emulator machineRun(emulator, log);
+                    watch(machineRun, out, std::chrono::seconds(fast ? 90 : 240), progress);
+                    if (machineRun.running())
+                        break;
+                }
                 if (out.complete())
                     break;
             }
             if (!out.complete())
-                fail("PCSX2 did not reach the game; check the files in \"roms\" (details: data\\elf\\setup.log)");
+                fail("PCSX2 did not reach the game; check the files in \"roms\" (details: data/elf/setup.log)");
             for (const auto &[name, data] : out.modules)
                 writeFile(elf / "iop" / name, data.data(), data.size());
             const Bytes program = buildElf(out.running, out.loaded);

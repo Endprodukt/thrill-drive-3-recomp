@@ -600,7 +600,11 @@ namespace td3
                 ImGui::TextWrapped("%s", text);
                 ImGui::Unindent();
             };
+#ifdef _WIN32
             ImGui::TextWrapped("Thrill Drive 3 for Windows");
+#else
+            ImGui::TextWrapped("Thrill Drive 3 for Linux");
+#endif
             ui::SeparatorText("The game");
             line("Thrill Drive 3 (2005)", "Developed and published by Konami. All rights to the game, its name, artwork and data belong to their "
                                           "owners. This is a fan project and is not affiliated with or endorsed by them.");

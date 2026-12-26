@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <cwchar>
 #include <strings.h>
@@ -64,6 +65,8 @@ inline HMODULE GetModuleHandleA(LPCSTR) { return nullptr; }
 #define GetModuleHandle GetModuleHandleA
 DWORD GetModuleFileNameA(HMODULE h, LPSTR out, DWORD size);   // (of the program only)
 DWORD GetModuleFileNameW(HMODULE h, LPWSTR out, DWORD size);
+
+inline BOOL SetEnvironmentVariableA(LPCSTR name, LPCSTR value) { return (value ? ::setenv(name, value, 1) : ::unsetenv(name)) == 0; }
 
 #define INVALID_FILE_ATTRIBUTES 0xFFFFFFFFu
 DWORD GetFileAttributesW(LPCWSTR path);   // (only whether it is there)

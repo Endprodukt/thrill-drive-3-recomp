@@ -6,11 +6,11 @@
   "type": "recomp",
   "project": "Thrill Drive 3 Recomp",
   "status": "in-progress",
-  "targets": ["Windows"],
+  "targets": ["Windows", "Linux"],
   "toolchain": "PS2Recomp",
   "approach": "Static recompilation of the PS2-based Python 2 arcade code to native C++",
   "original": {"region": "Japan", "revision": "D44:J:A (MAME set thrild3j)"},
   "launchers": [{"path": "recomplauncher.json"}],
   "maintainers": [{"name": "Endprodukt", "link": "https://github.com/Endprodukt"}],
-  "notes": "No public build yet. No game data included; you need your own dump."
+  "notes": "Work in progress. No game data included; you need your own dump."
 }

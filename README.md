@@ -42,8 +42,8 @@ for files or links here.
 You need Windows 10/11 (64 bit), a processor with AVX2, OpenGL 3.3 (Vulkan 1.3 for the effects) and 2 GB on an NTFS
 drive. Controls and settings are explained in the package's `README.txt`.
 
-**Linux / Steam Deck (experimental):** unpack the Linux package and copy the `data` folder from a Windows install that
-has been started once beside it. Not yet tested on a real Steam Deck.
+**Linux / Steam Deck (experimental):** the same with the Linux package: files into `roms`, start
+`Thrill Drive 3 Launcher`, press **PLAY**. Not yet tested on a real Steam Deck.
 
 <a href="https://recomplauncher.com"><picture><source media="(prefers-color-scheme: dark)" srcset="https://recomplauncher.com/assets/press/launcher/badge-light.svg"><img alt="Get it on RecompLauncher" src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" height="48"></picture></a>
 

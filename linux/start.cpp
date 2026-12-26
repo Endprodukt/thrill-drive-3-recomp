@@ -1,5 +1,5 @@
-// The start of the Linux build without an ELF (a double click, Steam): what the launcher does on Windows. The files of the
-// set-up lie in data/ beside the program, made by the Windows launcher's first start and copied over (docs/LINUX.md).
+// The start of the Linux build without an ELF (a double click, Steam): what the launcher does on Windows. As long as
+// the set-up has not been done, the launcher is started in its place (docs/LINUX.md).
 #include <SDL3/SDL.h>
 
 #include <cstdio>
@@ -18,8 +18,11 @@ bool td3LinuxStart()
 	for (const char *file : {"elf/td3.elf", "elf/iop/cri_adxi.irx", "elf/iop/korgivag.irx", "elf/iop/libsd.irx", "game"})
 		if (!fs::exists(data / file, ec))
 		{
-			const std::string text = "The game's files are not there yet: " + (data / file).string() +
-				"\n\nStart the Windows version once with your files in \"roms\", then copy its folder \"data\" beside this program.";
+			// the first start: the launcher sets the game up and starts it
+			const fs::path launcher = root / "Thrill Drive 3 Launcher";
+			::execl(launcher.c_str(), launcher.c_str(), "-play", nullptr);
+			const std::string text = "The game's files are not there yet, and the launcher that sets them up could not be started: " + launcher.string() +
+				"\n\nUnpack the whole package.";
 			std::fprintf(stderr, "%s\n", text.c_str());
 			SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Thrill Drive 3 Recomp", text.c_str(), nullptr);
 			return false;

@@ -9,7 +9,9 @@
 
 #include "imgui.h"
 #include "imgui_impl_opengl3.h"
+#ifdef _WIN32
 #include "imgui_impl_win32.h"
+#endif
 
 #define STB_IMAGE_IMPLEMENTATION
 #define STBI_ONLY_PNG
@@ -21,10 +23,15 @@
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
+#ifdef _WIN32
 #include <windows.h>
 #include <commdlg.h>
 #include <shellapi.h>
 #include <GL/gl.h>
+#else
+#include "launcher/window.h" // (linux/launcher: das Fenster und was sonst Windows beantwortet)
+#include <GL/gl.h>
+#endif
 
 #include <algorithm>
 #include <atomic>
@@ -36,12 +43,15 @@
 #include <thread>
 #include <vector>
 
+#ifdef _WIN32
 extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam);
+#endif
 
 namespace fs = std::filesystem;
 
 namespace
 {
+#ifdef _WIN32
     LRESULT CALLBACK windowProc(HWND window, UINT message, WPARAM wp, LPARAM lp)
     {
         if (ImGui_ImplWin32_WndProcHandler(window, message, wp, lp))
@@ -53,6 +63,7 @@ namespace
         }
         return DefWindowProcW(window, message, wp, lp);
     }
+#endif
 
     struct Picture
     {
@@ -114,6 +125,7 @@ namespace
         const fs::path folder = data / "elf";
         std::error_code ec;
         fs::create_directories(data / "save", ec);
+#ifdef _WIN32
         // Ohne Konsolenfenster; die Ausgaben stehen in elf/run.log.
         SECURITY_ATTRIBUTES inherit{sizeof(inherit), nullptr, TRUE};
         const HANDLE log = CreateFileW((folder / "run.log").c_str(), GENERIC_WRITE, FILE_SHARE_READ, &inherit, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
@@ -135,7 +147,16 @@ namespace
         CloseHandle(process.hThread);
         CloseHandle(process.hProcess);
         return true;
+#else
+        return launcher::start(game, "td3.elf", folder, folder / "run.log");
+#endif
     }
+
+#ifdef _WIN32
+    constexpr const char *kSetupPackage = "data/launcher/setup.pak";
+#else
+    constexpr const char *kSetupPackage = "data/launcher/setup-linux.pak"; // (ein von Windows kopierter Ordner data hat seinen eigenen)
+#endif
 
     // Das Festplattenabbild im Ordner roms, auch in einem Unterordner, wie MAME es ablegt
     fs::path findDisk(const fs::path &folder)
@@ -150,6 +171,7 @@ namespace
     // Der Nutzer zeigt auf sein Abbild, etwa im Ordner von MAME.
     fs::path chooseDisk(HWND owner)
     {
+#ifdef _WIN32
         wchar_t name[MAX_PATH * 4]{};
         OPENFILENAMEW dialog{};
         dialog.lStructSize = sizeof(dialog);
@@ -160,6 +182,10 @@ namespace
         dialog.lpstrTitle = L"d44_jab_20050316.chd of MAME's set thrild3j";
         dialog.Flags = OFN_FILEMUSTEXIST | OFN_HIDEREADONLY | OFN_NOCHANGEDIR;
         return GetOpenFileNameW(&dialog) ? fs::path(name) : fs::path();
+#else
+        (void)owner;
+        return launcher::chooseFile("Disk image (*.chd)", "chd");
+#endif
     }
 
     // Legt die Programmdateien, die in dem Ordner liegen, an ihren Platz.
@@ -188,15 +214,25 @@ namespace
     }
 }
 
+#ifdef _WIN32
 int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int)
+#else
+int main()
+#endif
 {
+#ifdef _WIN32
     ImGui_ImplWin32_EnableDpiAwareness();
+#endif
     wchar_t own[MAX_PATH * 4]{};
     GetModuleFileNameW(nullptr, own, static_cast<DWORD>(std::size(own)));
     const fs::path root = fs::path(own).parent_path();
     std::error_code ec;
     fs::current_path(root, ec);
+#ifdef _WIN32
     fs::path game = root / "Thrill Drive 3.exe";
+#else
+    fs::path game = root / "Thrill Drive 3";
+#endif
     const bool release = fs::exists(game, ec);
     if (!release)
         game = root / "tools/ext/PS2Recomp/out/ninja/ps2xRuntime/ps2EntryRunner.exe";
@@ -223,7 +259,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int)
     }
     fs::path disk = findDisk(root / "roms");
     td3::MachineFiles machine;
-    const fs::path elf = data / "elf", emulator = root / "data/launcher/setup.pak"; // der PCSX2-Fork für den ersten Start, als eine Datei
+    const fs::path elf = data / "elf", emulator = root / kSetupPackage; // der PCSX2-Fork für den ersten Start, als eine Datei
     const auto haveProgram = [&] {
         const fs::path iop = elf / "iop";
         for (const fs::path &file : {elf / "td3.elf", iop / "cri_adxi.irx", iop / "korgivag.irx", iop / "libsd.irx"})
@@ -324,6 +360,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int)
     // Ohne Fenster und ohne Fragen; schreibt "progress <0..1> <Text>", bei einer falschen Datei "wrong-input <Eingabe> <Grund>".
     if (!option(L"--prepare").empty())
     {
+#ifdef _WIN32
         const HANDLE console = GetStdHandle(STD_OUTPUT_HANDLE);
         const auto say = [&](const std::string &line) {
             DWORD written = 0;
@@ -331,6 +368,12 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int)
             if (console && console != INVALID_HANDLE_VALUE)
                 WriteFile(console, text.data(), static_cast<DWORD>(text.size()), &written, nullptr);
         };
+#else
+        const auto say = [](const std::string &line) {
+            std::printf("%s\n", line.c_str());
+            std::fflush(stdout);
+        };
+#endif
         const auto utf8 = [](const fs::path &path) { const std::u8string text = path.u8string(); return std::string(text.begin(), text.end()); };
         if (fs::exists(data / "game", ec) && haveProgram())
         {
@@ -385,7 +428,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int)
             if (disk.empty() || !fs::exists(emulator, ec))
             {
                 say(disk.empty() ? "wrong-input game The program files are read from the disk image: choose d44_jab_20050316.chd."
-                                 : "A file of the package is missing (data\\launcher\\setup.pak). Unpack the whole package.");
+                                 : "A file of the package is missing (" + std::string(kSetupPackage) + "). Unpack the whole package.");
                 return disk.empty() ? 2 : 1;
             }
         }
@@ -422,6 +465,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int)
     if (playArg && menu.canPlay && fs::exists(data / "game", ec) && haveProgram() && startGame(data, game))
         return 0;
 
+#ifdef _WIN32
     WNDCLASSW wc{};
     wc.lpfnWndProc = windowProc;
     wc.hInstance = instance;
@@ -430,12 +474,18 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int)
     wc.lpszClassName = L"ThrillDrive3Launcher";
     RegisterClassW(&wc);
     const float scale = ImGui_ImplWin32_GetDpiScaleForMonitor(MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY));
+#else
+    const float scale = launcher::startWindows();
+#endif
     menu.roomPage = [&] { launcher::drawRoomPage(menu, scale); };
+#ifdef _WIN32
     RECT r{0, 0, static_cast<LONG>(1120 * scale), static_cast<LONG>(760 * scale)};
     AdjustWindowRect(&r, WS_OVERLAPPEDWINDOW, FALSE);
+#endif
     const char *shot = std::getenv("TD3_LAUNCHER_SHOT");
     if (const char *page = std::getenv("TD3_LAUNCHER_PAGE"))
         menu.page = static_cast<td3::Menu::Page>(std::clamp(std::atoi(page), 0, static_cast<int>(td3::Menu::PageCount) - 1));
+#ifdef _WIN32
     const HWND window = CreateWindowW(wc.lpszClassName, L"Thrill Drive 3 Launcher", WS_OVERLAPPEDWINDOW | (shot ? 0 : WS_VISIBLE), CW_USEDEFAULT, CW_USEDEFAULT,
                                       r.right - r.left, r.bottom - r.top, nullptr, nullptr, instance, nullptr);
     const HDC dc = GetDC(window);
@@ -448,19 +498,33 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int)
     SetPixelFormat(dc, ChoosePixelFormat(dc, &format), &format);
     const HGLRC gl = wglCreateContext(dc);
     wglMakeCurrent(dc, gl);
+#else
+    const HWND window = launcher::openWindow("Thrill Drive 3 Launcher", static_cast<int>(1120 * scale), static_cast<int>(760 * scale), !shot);
+    if (!window)
+        return 1;
+#endif
 
     ImGui::CreateContext();
     ImGuiIO &io = ImGui::GetIO();
     io.IniFilename = nullptr;
     io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard | ImGuiConfigFlags_NavEnableGamepad;
-    if (fs::exists("C:/Windows/Fonts/segoeui.ttf", ec))
-        io.Fonts->AddFontFromFileTTF("C:/Windows/Fonts/segoeui.ttf", 16.0f * scale);
+#ifdef _WIN32
+    const std::string font = "C:/Windows/Fonts/segoeui.ttf";
+#else
+    const std::string font = (root / "fonts/Roboto-Medium.ttf").string();
+#endif
+    if (fs::exists(font, ec))
+        io.Fonts->AddFontFromFileTTF(font.c_str(), 16.0f * scale);
     td3::applyMenuStyle(scale);
     menu.controls.window = window;
     if (const char *tab = std::getenv("TD3_LAUNCHER_TAB"))
         menu.controls.tab = std::atoi(tab);
     hub.init(window, settings.controls.ignore_devices, false, settings.controls.sdl_gamepads, settings.controls.known_pads);
+#ifdef _WIN32
     ImGui_ImplWin32_Init(window);
+#else
+    launcher::startMenu(window);
+#endif
     ImGui_ImplOpenGL3_Init("#version 130");
     // (im Paket unter data/launcher: das Bild stammt aus dem Spiel und gehört nicht in ein öffentliches Paket oder Repo)
     const Picture backdrop = loadPicture(fs::exists(root / "launcher/assets/background.png", ec) ? root / "launcher/assets/background.png"
@@ -471,6 +535,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int)
     bool running = true;
     for (int frame = 0; running; ++frame)
     {
+#ifdef _WIN32
         MSG message;
         while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE))
         {
@@ -481,8 +546,15 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int)
         }
         ImGui_ImplOpenGL3_NewFrame();
         ImGui_ImplWin32_NewFrame();
+        const bool foreground = GetForegroundWindow() == window;
+#else
+        if (!launcher::newFrame(window))
+            running = false;
+        ImGui_ImplOpenGL3_NewFrame();
+        const bool foreground = launcher::foreground(window);
+#endif
         td3::CabinetInputs inputs;
-        controls.update(inputs, GetForegroundWindow() == window, ImGui::GetIO().DeltaTime);
+        controls.update(inputs, foreground, ImGui::GetIO().DeltaTime);
         td3::feed_nav(menu.controls);
         ImGui::NewFrame();
         const ImGuiViewport &view = *ImGui::GetMainViewport();
@@ -517,7 +589,11 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int)
             saveShot(shot, client.right, client.bottom);
             running = false;
         }
+#ifdef _WIN32
         SwapBuffers(dc);
+#else
+        launcher::show(window);
+#endif
 
         if (installing && installed.exchange(false))
         {
@@ -568,11 +644,15 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int)
     controls.ffb_stop();
     hub.shutdown();
     ImGui_ImplOpenGL3_Shutdown();
+#ifdef _WIN32
     ImGui_ImplWin32_Shutdown();
     ImGui::DestroyContext();
     wglMakeCurrent(nullptr, nullptr);
     wglDeleteContext(gl);
     ReleaseDC(window, dc);
     DestroyWindow(window);
+#else
+    launcher::closeWindow(window);
+#endif
     return 0;
 }

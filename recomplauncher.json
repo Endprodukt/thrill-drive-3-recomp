@@ -39,7 +39,8 @@
   ],
   "start": {
     "program": [
-      "Thrill Drive 3 Launcher.exe"
+      "Thrill Drive 3 Launcher.exe",
+      "Thrill Drive 3 Launcher"
     ],
     "args": [
       "--play"
@@ -47,7 +48,8 @@
   },
   "prepare": {
     "program": [
-      "Thrill Drive 3 Launcher.exe"
+      "Thrill Drive 3 Launcher.exe",
+      "Thrill Drive 3 Launcher"
     ],
     "args": [
       "--prepare",
@@ -557,6 +559,21 @@
         ],
         "gpu": "OpenGL 3.3",
         "storage": "About 2 GB free on an NTFS drive for the first start"
+      }
+    },
+    "linux": {
+      "glibc": "2.38",
+      "graphics": {
+        "opengl": "3.3"
+      },
+      "minimum": {
+        "os": "64-bit Linux with glibc 2.38 (Ubuntu 24.04, Debian 13, Fedora 39 or newer)",
+        "cpu": "A processor with AVX2",
+        "cpu_features": [
+          "avx2"
+        ],
+        "gpu": "OpenGL 3.3",
+        "storage": "About 2 GB free on ext4 or btrfs for the first start"
       }
     }
   },
