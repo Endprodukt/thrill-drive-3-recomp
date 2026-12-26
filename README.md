@@ -2,6 +2,10 @@
 
 # Thrill Drive 3 Recomp
 
+> [!WARNING]
+> **WORK IN PROGRESS.** This is an early, unfinished version. Expect bugs, crashes and missing features, and settings
+> that change between versions. Bug reports are welcome under [Issues](https://github.com/Endprodukt/thrill-drive-3-recomp/issues).
+
 Konami's 2005 arcade racer **Thrill Drive 3** as a native PC program, statically recompiled from the PS2-based
 "Python 2" board with [PS2Recomp](https://github.com/ran-j/PS2Recomp).
 
@@ -15,7 +19,6 @@ weather effects, wheel, pedal and pad support, force feedback, HD texture packs 
 for up to four PCs.
 
 **What it is not:** an emulator, a remake, or a way to get the game. No game data, BIOS or keys are included.
-It is work in progress, so expect rough edges.
 
 ## Files you need
 
