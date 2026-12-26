@@ -279,6 +279,9 @@ namespace td3
                 s.anisotropy = filter == 2 ? 16 : filter == 1 ? 4 : 1;
             help("Anisotropic filtering keeps the road and walls sharp in the distance and calm in motion.");
             ImGui::EndDisabled();
+            ImGui::SetNextItemWidth(300 * scale);
+            edited(m, ui::SliderInt("Sun glare", &s.sunGlare, 0, 100, s.sunGlare == 0 ? "Off" : "%d%%", ImGuiSliderFlags_AlwaysClamp, 5));
+            help("How strongly the game's own sun dazzles when you drive towards it. 100% is the arcade's picture.");
         }
 
         void videoEffects(Menu &m, float scale)

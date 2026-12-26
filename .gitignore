@@ -6,6 +6,7 @@
 !/LICENSE
 !/src/
 !/launcher/
+!/linux/
 !/tools/
 !/patches/
 !/docs/
@@ -15,6 +16,8 @@
 !/recomplauncher.json
 # PS2Recomp und das Vorbildprojekt sind eigene Repositories; die Änderungen an PS2Recomp stehen in patches/ps2recomp.patch.
 /tools/ext/
+# Hintergrund des Launchers: aus Spielbildern, nur für das eigene Paket
+/launcher/assets/
 # Sicherheitsnetz, falls doch einmal etwas davon in einem erlaubten Ordner landet
 *.chd
 *.elf

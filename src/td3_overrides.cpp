@@ -11,6 +11,7 @@
 #include "td3_traffic.h"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -22,6 +23,11 @@
 #include <unordered_map>
 #include <utility>
 #include <vector>
+
+#ifndef _WIN32
+#define _ftelli64 ftello
+#define _fseeki64 fseeko
+#endif
 
 namespace fs = std::filesystem;
 
@@ -592,6 +598,49 @@ namespace
         ret(ctx, 0);
     }
 
+    // ---- Sonne ---------------------------------------------------------------------------------
+    // Blickt man in die freie Sonne, zeichnet das Spiel eine Linsenblende aus 17 Lichtflecken und darüber eine helle Fläche
+    // über das ganze Bild. Die Deckkraft der Flecken steht in einer festen Tabelle, die der Fläche bei der Sonne.
+    std::atomic<int> g_sunGlare{100};
+    PS2Runtime::RecompiledFunction g_drawFleck = nullptr, g_drawDazzle = nullptr;
+
+    struct Opacity
+    {
+        float original = 0.0f, written = 0.0f;
+
+        void scale(uint8_t *at)
+        {
+            float now;
+            std::memcpy(&now, at, 4);
+            if (now != written) // vom Spiel (neu) gesetzt
+                original = now;
+            written = original * static_cast<float>(g_sunGlare.load()) * 0.01f;
+            std::memcpy(at, &written, 4);
+        }
+    };
+
+    void drawFleck(uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt)
+    {
+        constexpr uint32_t kFlecks = 0x4811D0, kFleckSize = 32, kOpacity = 0x1C, kFleckOfTask = 0x560;
+        static Opacity flecks[17];
+        uint32_t i;
+        std::memcpy(&i, ptr(rdram, getRegU32(ctx, 4) + kFleckOfTask), 4);
+        if (i < std::size(flecks))
+            flecks[i].scale(ptr(rdram, kFlecks + i * kFleckSize + kOpacity));
+        g_drawFleck(rdram, ctx, rt);
+    }
+
+    void drawDazzle(uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt)
+    {
+        constexpr uint32_t kSunOfTask = 0x560, kOpacity = 0x4C;
+        static Opacity dazzle;
+        uint32_t sun;
+        std::memcpy(&sun, ptr(rdram, getRegU32(ctx, 4) + kSunOfTask), 4);
+        if (sun)
+            dazzle.scale(ptr(rdram, sun + kOpacity));
+        g_drawDazzle(rdram, ctx, rt);
+    }
+
     // ---- P2IO ----------------------------------------------------------------------------------
     void p2ioInit(uint8_t *, R5900Context *ctx, PS2Runtime *) { ret(ctx, 0); }
 
@@ -672,9 +721,15 @@ namespace
 
         rt.replaceFunction(0x38ba40, wheelForceSet);
         rt.replaceFunction(0x379600, beltPoll);
+        g_drawFleck = rt.lookupFunction(0x3e57a0);
+        rt.replaceFunction(0x3e57a0, drawFleck);
+        g_drawDazzle = rt.lookupFunction(0x3e5ca0);
+        rt.replaceFunction(0x3e5ca0, drawDazzle);
         rt.replaceFunction(0x301f98, p2ioInit);
         rt.replaceFunction(0x301c40, p2ioCall);
     }
 }
+
+void td3::setSunGlare(int percent) { g_sunGlare = percent; }
 
 PS2_REGISTER_GAME_OVERRIDE("Thrill Drive 3", "td3.elf", kEntry, 0, apply)

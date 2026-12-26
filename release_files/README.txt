@@ -14,9 +14,9 @@ What you need
     and speed blur at the sides. Seen from inside the car, drops gather on the
     windscreen and two wipers clear them. Where the game has fog, mist lies over
     the ground; a bright sky glares a little and throws rays.
-    Your car throws sparks where it scrapes or crashes. Video, Detail picks Low, Medium, High or Ultra,
-    or lets the game measure once what this computer can do; under Advanced
-    every effect can be set by itself or turned off.
+    Your car throws sparks where it scrapes or crashes. The presets on the Video page go from Native
+    (the arcade's picture) to Upgraded High; under Advanced every effect can be set by itself or
+    turned off. "Sun glare" sets how strongly the game's own low sun dazzles (100% as in the arcade).
   * An NTFS drive with about 2 GB free for the first start; afterwards the game takes about 1 GB.
   * Your own copy of the game, as these files:
 

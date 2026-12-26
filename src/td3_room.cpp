@@ -13,9 +13,14 @@
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <windows.h>
+#ifdef _WIN32
 #include <winhttp.h>
 #include <iphlpapi.h>
 #include <shellapi.h>
+#else
+#include "linux.h"
+#include <spawn.h>
+#endif
 
 #pragma comment(lib, "ws2_32.lib")
 #pragma comment(lib, "winhttp.lib")
@@ -104,6 +109,11 @@ std::vector<std::string> local_ips()
     std::vector<std::string> ips;
     const std::string first = local_ip();
     if (!first.empty()) ips.push_back(first);
+#ifndef _WIN32
+    for (const std::string &ip : td3_adapter_ips())
+        if (ip.rfind("169.254.", 0) != 0 && std::find(ips.begin(), ips.end(), ip) == ips.end()) ips.push_back(ip);
+    return ips;
+#else
     ULONG size = 16384;
     std::vector<uint8_t> buf(size);
     if (GetAdaptersAddresses(AF_INET, GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER, nullptr, reinterpret_cast<IP_ADAPTER_ADDRESSES *>(buf.data()), &size) == ERROR_BUFFER_OVERFLOW)
@@ -131,6 +141,7 @@ std::vector<std::string> local_ips()
         }
     }
     return ips;
+#endif
 }
 
 // ---- the router's port (UPnP). The router is asked directly: found by the search on the PC's own network card
@@ -142,6 +153,12 @@ namespace {
 bool http(const wchar_t *verb, const std::string &url, std::string &body, std::string &error, const std::string &send = std::string(), const std::wstring &headers = std::wstring())
 {
     body.clear();
+#ifndef _WIN32
+    int status = 0;
+    if (!td3_http(narrow(verb), url, narrow(headers.c_str()), send, body, status)) { error = "no answer"; return false; }
+    if (status != 200) error = "the answer was " + std::to_string(status);
+    return status == 200;
+#else
     const std::wstring wurl = wide(url);
     URL_COMPONENTS u{};
     u.dwStructSize = sizeof u;
@@ -178,6 +195,7 @@ bool http(const wchar_t *verb, const std::string &url, std::string &body, std::s
     if (con) WinHttpCloseHandle(con);
     if (ses) WinHttpCloseHandle(ses);
     return ok;
+#endif
 }
 
 struct Gateway { std::string control, service; };   // where the port mapping is asked, and of which service
@@ -608,13 +626,25 @@ std::string wsa_text(int code)
                      : code == WSAECONNABORTED ? "connection given up (no answer any more)"
                      : code == WSAEADDRINUSE ? "the port is in use by another program"
                      : code == WSAEACCES ? "not permitted (a firewall or security program?)"
+#ifdef _WIN32
                      : "Windows socket error";
+#else
+                     : std::strerror(code);
+#endif
     return std::to_string(code) + " " + what;
 }
 
 void open_in_browser(const std::string &url)
 {
+#ifdef _WIN32
     ShellExecuteA(nullptr, "open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+#else
+    char program[] = "xdg-open";
+    std::string address = url;
+    char *arguments[] = {program, address.data(), nullptr};
+    pid_t id;
+    posix_spawnp(&id, program, nullptr, nullptr, arguments, environ);
+#endif
 }
 
 }

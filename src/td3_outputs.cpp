@@ -55,6 +55,7 @@ namespace
             return id >= 1 && static_cast<size_t>(id) <= kCount ? kNames[id - 1] : "";
         }
 
+#ifdef _WIN32
         void sendId(HWND to, LPARAM id)
         {
             const char *text = name(id);
@@ -138,6 +139,10 @@ namespace
             DestroyWindow(hwnd);
             hwnd = nullptr;
         }
+#else // MameHooker gibt es nur unter Windows
+        bool openWindow() { return false; }
+        void closeWindow() {}
+#endif
 
         bool openNetwork()
         {
@@ -234,6 +239,7 @@ namespace
                 sent[i] = value[i];
             while (!quit)
             {
+#ifdef _WIN32
                 MsgWaitForMultipleObjects(0, nullptr, FALSE, 10, QS_ALLINPUT);
                 MSG message;
                 while (PeekMessageA(&message, nullptr, 0, 0, PM_REMOVE))
@@ -241,6 +247,9 @@ namespace
                     TranslateMessage(&message);
                     DispatchMessageA(&message);
                 }
+#else
+                Sleep(10);
+#endif
                 if (mode == 2)
                     acceptClients();
                 for (size_t i = 0; i < kCount; ++i)
@@ -249,10 +258,12 @@ namespace
                     if (v == sent[i])
                         continue;
                     sent[i] = v;
+#ifdef _WIN32
                     if (mode == 1)
                         for (size_t c = 0; c < clientCount; ++c)
                             PostMessageA(clients[c].hwnd, omUpdate, i + 1, v);
                     else
+#endif
                         for (size_t c = 0; c < socketCount; ++c)
                             sendValue(c, i, v);
                 }

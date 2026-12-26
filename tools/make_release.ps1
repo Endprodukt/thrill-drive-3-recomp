@@ -63,17 +63,17 @@ $where = if ($Public) { 'in source.zip' } else { 'kept in the project folder (th
 Copy-Item "$root\release_files\LGPL.txt" $out
 # Hintergrund des Launchers: aus Spielbildern, nur für das eigene Paket (nicht veröffentlichen)
 New-Item -ItemType Directory -Force "$out\data\launcher" | Out-Null
-Copy-Item "$root\launcher\assets\background.png" "$out\data\launcher"
+if (-not $Public) { Copy-Item "$root\launcher\assets\background.png" "$out\data\launcher" }
 
 # Quelltext: nur Selbstgeschriebenes und der Patch, nichts aus dem Spiel
 if ($Public) {
     $src = "$root\work\source"
     if (Test-Path $src) { Remove-Item $src -Recurse -Force -Confirm:$false }
     New-Item -ItemType Directory -Force "$src\launcher", "$src\tools" | Out-Null
-    Copy-Item "$root\src", "$root\patches", "$root\docs", "$root\release_files", "$root\third_party", "$root\start.ps1" $src -Recurse
+    Copy-Item "$root\src", "$root\patches", "$root\docs", "$root\release_files", "$root\third_party", "$root\linux", "$root\start.ps1" $src -Recurse
     Copy-Item "$root\launcher\*.cpp", "$root\launcher\*.h", "$root\launcher\*.rc", "$root\launcher\*.png" "$src\launcher"
     Copy-Item "$root\tools\*.ps1", "$root\tools\*.py", "$root\tools\*.sh" "$src\tools"
-    Copy-Item "$root\tools\vu1_recomp" "$src\tools" -Recurse
+    Copy-Item "$root\tools\vu1_recomp", "$root\tools\linux" "$src\tools" -Recurse
     Compress-Archive "$src\*" "$out\source.zip"
     Remove-Item $src -Recurse -Force -Confirm:$false
 }

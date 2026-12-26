@@ -54,6 +54,7 @@ constexpr ULONGLONG kRumbleResendMs = 20000;
 bool load_dll(std::string &why)
 {
 	if (g_dll) return true;
+#ifdef _WIN32
 	// from the program's own folder only (not the search path: another program's SDL3.dll must not be taken)
 	wchar_t path[MAX_PATH];
 	DWORD n = GetModuleFileNameW(nullptr, path, MAX_PATH);
@@ -63,6 +64,9 @@ bool load_dll(std::string &why)
 	if (GetFileAttributesW(p.c_str()) == INVALID_FILE_ATTRIBUTES) { why = "SDL3.dll not beside the program"; return false; }
 	HMODULE h = LoadLibraryExW(p.c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
 	if (!h) { why = "SDL3.dll could not be loaded"; return false; }
+#else
+	HMODULE h = LoadLibraryA("SDL3.dll");   // (the library this program runs on: linux/base.cpp)
+#endif
 	Api a;
 	bool ok = true;
 #define X(f)                                                                                                           \
@@ -127,10 +131,12 @@ bool start(std::string &why)
 	// SDL's own HID drivers only, and not those for Xbox pads (XInput reads them) or Logitech wheels (DirectInput, with
 	// their force feedback). No other joystick API: what Windows reads well stays where it is.
 	static const char *const kHints[][2] = {
+#ifdef _WIN32   // (Linux: SDL reads every pad)
 		{SDL_HINT_JOYSTICK_DIRECTINPUT, "0"}, {SDL_HINT_XINPUT_ENABLED, "0"}, {SDL_HINT_JOYSTICK_RAWINPUT, "0"},
 		{SDL_HINT_JOYSTICK_WGI, "0"}, {SDL_HINT_JOYSTICK_GAMEINPUT, "0"},
 		{SDL_HINT_JOYSTICK_HIDAPI_XBOX, "0"}, {SDL_HINT_JOYSTICK_HIDAPI_XBOX_360, "0"}, {SDL_HINT_JOYSTICK_HIDAPI_XBOX_ONE, "0"},
 		{SDL_HINT_JOYSTICK_HIDAPI_GIP, "0"}, {SDL_HINT_JOYSTICK_HIDAPI_LG4FF, "0"},
+#endif
 		{SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1"},
 		// (the programs set the system timer themselves; SDL must not touch it, nor install signal handlers)
 		{SDL_HINT_TIMER_RESOLUTION, "0"}, {SDL_HINT_NO_SIGNAL_HANDLERS, "1"},

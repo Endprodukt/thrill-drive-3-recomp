@@ -140,6 +140,7 @@ namespace td3
             field(s.wiper, upgraded ? 2 : 0);
             field(s.fog, some);
             field(s.sun, some);
+            field(s.sunGlare, upgraded ? 25 : 100);
             field(s.debris, some);
         }
     }
@@ -260,6 +261,7 @@ namespace td3
             {"video.rain", [&](Text v) { readEnum(v, kLevels, rain); }},
             {"video.fog", [&](Text v) { readEnum(v, kLevels, fog); }},
             {"video.sun", [&](Text v) { readEnum(v, kLevels, sun); }},
+            {"video.sun_glare", [&](Text v) { readInt(v, 0, 100, sunGlare); }},
             {"video.sparks", [&](Text v) { readEnum(v, kLevels, debris); }},
             {"video.windscreen_drops", [&](Text v) { readEnum(v, kLevels, windscreen); }},
             {"video.wiper", [&](Text v) { readEnum(v, kWipers, wiper); }},
@@ -393,6 +395,7 @@ namespace td3
             << "rain = " << kLevels[rain] << "\n"
             << "fog = " << kLevels[fog] << "\n"
             << "sun = " << kLevels[sun] << "\n"
+            << "sun_glare = " << sunGlare << "\n"
             << "sparks = " << kLevels[debris] << "\n"
             << "windscreen_drops = " << kLevels[windscreen] << "\n"
             << "wiper = " << kWipers[wiper] << "\n"
@@ -615,6 +618,7 @@ namespace td3
         return path && *path ? path : "../../thrilldrive3.ini";
     }
 
+#ifdef _WIN32 // (Linux: linux/resources.cpp)
     std::span<const uint8_t> exeResource(const wchar_t *name)
     {
         const HRSRC found = FindResourceW(nullptr, name, MAKEINTRESOURCEW(10)); // RT_RCDATA
@@ -623,4 +627,5 @@ namespace td3
             return {};
         return {static_cast<const uint8_t *>(LockResource(data)), SizeofResource(nullptr, found)};
     }
+#endif
 }

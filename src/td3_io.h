@@ -13,6 +13,7 @@ namespace td3
     };
     void setCabinetState(const CabinetState &state);
     bool beltFastened();
+    void setSunGlare(int percent); // Linsenblende des Spiels (td3_overrides.cpp)
 
     // Kraftbefehl des Spiels ans Lenkrad (0x0120): Drehmoment (positiv nach rechts), Stärke und Dauer der Vibration,
     // Dämpfung. ageMs: wie lange der letzte Befehl her ist.

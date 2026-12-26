@@ -95,7 +95,11 @@ namespace td3
 
         // [video]
         bool highResolution = true; // false: Software-Rasterizer in der Originalauflösung
+#ifdef _WIN32
         bool vulkan = false;        // hochauflösend mit Vulkan statt OpenGL
+#else
+        bool vulkan = true;
+#endif
         PS2WindowMode windowMode = PS2WindowMode::Fullscreen;
         int windowWidth = 1280, windowHeight = 720;
         int monitor = 0;
@@ -112,6 +116,7 @@ namespace td3
         int rain = 2;      // fallende Tropfen im Regen: 0 aus, 1 wenig, 2 mittel, 3 viel
         int fog = 2;        // Bodennebel, wo das Spiel Nebel hat: ebenso
         int sun = 2;        // Blendung des hellen Himmels, Strahlen und warmes Licht der tiefen Sonne: ebenso
+        int sunGlare = 25;  // Linsenblende des Spiels selbst in Prozent, 100 wie am Automaten; mit jedem Renderer
         int debris = 2;     // Funken, Splitter und Rauch beim Aufprall und beim Schleifen: ebenso
         int windscreen = 2; // Tropfen auf der Windschutzscheibe im Regen, aus dem Auto gesehen: ebenso
         int wiper = 2;      // Scheibenwischer dazu: 0 aus, 1 langsam, 2 schnell

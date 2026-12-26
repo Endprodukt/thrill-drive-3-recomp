@@ -54,6 +54,7 @@ namespace
         {
             m_settings.load(m_menu.iniPath);
             m_settings.apply(video);
+            td3::setSunGlare(m_settings.sunGlare);
             td3::trafficConfigure(m_settings.earlyTraffic);
             if (m_settings.highResolution)
             {
@@ -235,6 +236,7 @@ namespace
             ImGui::GetStyle() = previous;
 
             m_settings.apply(video);
+            td3::setSunGlare(m_settings.sunGlare);
             td3::trafficConfigure(m_settings.earlyTraffic);
             td3::texturesConfigure(m_settings.exportTextures, m_settings.texturePacks);
             if (m_menu.rescanTextures)
@@ -587,13 +589,18 @@ namespace
 
         void loadFont()
         {
-            if (!m_font && FileExists(kFont))
-                m_font = ImGui::GetIO().Fonts->AddFontFromFileTTF(kFont, kFontSize);
+#ifdef _WIN32
+            const auto font = [](const char *name) { return std::string("C:/Windows/Fonts/") + name; };
+#else // eigene Schriften neben dem Programm (third_party/fonts)
+            const auto font = [](const char *name) { return std::string(GetApplicationDirectory()) + "fonts/" + name; };
+#endif
+            if (!m_font && FileExists(font(kFont).c_str()))
+                m_font = ImGui::GetIO().Fonts->AddFontFromFileTTF(font(kFont).c_str(), kFontSize);
             // Das Menü: kräftigere Buchstaben, die Titel fett und schräg
-            if (!m_menuFont && FileExists(kMenuFont))
-                m_menuFont = ImGui::GetIO().Fonts->AddFontFromFileTTF(kMenuFont, kFontSize);
-            if (!td3::console::head && FileExists(kHeadFont))
-                td3::console::head = ImGui::GetIO().Fonts->AddFontFromFileTTF(kHeadFont, 32.0f);
+            if (!m_menuFont && FileExists(font(kMenuFont).c_str()))
+                m_menuFont = ImGui::GetIO().Fonts->AddFontFromFileTTF(font(kMenuFont).c_str(), kFontSize);
+            if (!td3::console::head && FileExists(font(kHeadFont).c_str()))
+                td3::console::head = ImGui::GetIO().Fonts->AddFontFromFileTTF(font(kHeadFont).c_str(), 32.0f);
         }
 
         // Geräte lesen, dem Spiel melden, was gedrückt ist, und seine Kraft ans Lenkrad geben
@@ -616,6 +623,7 @@ namespace
                 m_ffbEnabled = m_settings.ffb.enabled, m_ffbDevice = m_settings.ffb.device, m_steer = m_settings.controls.steer.device;
                 startForce();
             }
+            m_hub.watch();
             td3::CabinetInputs in;
             m_controls.update(in, IsWindowFocused() || m_controls.key_source, ps2UiFrameTime(), m_open);
             const bool alt = IsKeyDown(KEY_LEFT_ALT) || IsKeyDown(KEY_RIGHT_ALT); // Alt+Enter wechselt ins Vollbild
@@ -693,8 +701,11 @@ namespace
         }
 
         static constexpr int64_t kForceTimeout = 1500; // ms, das Testmenü schickt nur einen Befehl je Sekunde; danach steht das Spiel, und das Lenkrad wird losgelassen
-        static constexpr const char *kFont = "C:/Windows/Fonts/segoeui.ttf";
-        static constexpr const char *kMenuFont = "C:/Windows/Fonts/seguisb.ttf", *kHeadFont = "C:/Windows/Fonts/seguibli.ttf";
+#ifdef _WIN32
+        static constexpr const char *kFont = "segoeui.ttf", *kMenuFont = "seguisb.ttf", *kHeadFont = "seguibli.ttf";
+#else
+        static constexpr const char *kFont = "Roboto-Medium.ttf", *kMenuFont = "Roboto-Medium.ttf", *kHeadFont = "BarlowCondensed-BoldItalic.ttf";
+#endif
         static constexpr float kFontSize = 16.0f;
         td3::Settings m_settings;
         td3::InputHub m_hub;
