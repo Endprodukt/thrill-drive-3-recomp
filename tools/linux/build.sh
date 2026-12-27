@@ -35,7 +35,7 @@ exec ${CXX:-clang++-18} -std=c++20 -O2 -msse4.1 -DNDEBUG -DTD3_SRC_DIR="\"$out/s
     -I"$raylib/external" -I"$raylib/external/glfw/include" -I"$raylib" -c "\$1" -o "\$o"
 EOF
 runtime=$out/PS2Recomp/ps2xRuntime/src/lib
-for name in td3_settings td3_menu td3_console_ui td3_texdump td3_controls_page td3_outputs td3_link td3_room td3_waitroom td3_controls td3_ffb_telemetry td3_telemetry td3_devices td3_sdl_pads; do
+for name in td3_settings td3_menu td3_console_ui td3_texdump td3_controls_page td3_outputs td3_link td3_room td3_waitroom td3_reach td3_tunnel td3_controls td3_ffb_telemetry td3_telemetry td3_devices td3_sdl_pads; do
     printf '%s\0' "$out/src/$name.cpp"
 done > "$obj/sources"
 printf '%s\0' "$out"/launcher/*.cpp "$out/linux/launcher/window.cpp" "$out/linux/base.cpp" "$out/linux/keys.cpp" "$out/linux/net.cpp" "$out/linux/input.cpp" "$out/linux/resources.cpp" \

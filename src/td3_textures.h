@@ -16,7 +16,9 @@ namespace td3
     // Bei jeder Änderung der Einstellungen; ein geänderter Schalter lässt alle Texturen neu laden.
     void texturesConfigure(bool exportTextures, bool usePacks);
     // Einmal je Bild: gibt exportierte Texturen zum Schreiben frei (sie warten kurz, damit keine Filmbilder herauskommen).
-    void texturesFrame();
+    // Im Rennen liest ein eigener Thread die Bilder der Packs: ein großes hält das Spiel nicht an, sondern erscheint
+    // wenige Bilder später; bis dahin steht die Textur des Spiels. Sonst wird wie gehabt sofort gelesen.
+    void texturesFrame(bool racing);
     // Liest textures/replace neu ein (nach dem Hineinlegen eines Packs bei laufendem Spiel).
     void texturesRescan();
 

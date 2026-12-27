@@ -26,7 +26,7 @@
 
 namespace
 {
-    constexpr uint8_t kVersion = 4;
+    constexpr uint8_t kVersion = td3::kLinkVersion;
     // Ein Datagramm: "TD3L", Version, Absender, Art (0 Verwaltung, 1 Daten), Lauf des Absenders (wechselt mit jedem
     // Spielstart), Nummer des Datagramms auf diesem Weg (4 Bytes: daran misst die Gegenseite den Verlust). Daten: ein oder
     // mehrere Pakete des Spiels, je Ziel, Folgenummer des Absenders (4), Sendezeit in ms (4), Länge (2), Inhalt. Kleine

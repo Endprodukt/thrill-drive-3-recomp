@@ -74,9 +74,20 @@ Linked play: racing against other PCs (open for testing)
     * the same version of this package, set up and started once alone (so that the first start is done);
     * Windows asks once whether the game and the launcher may use the network: allow it.
 
-  The easy way: a room (home network or internet)
+  The easiest way: a public room (internet, no code, no router setup)
+    1. Host: start the launcher, open Network / Link, enter your name and click "Open a public room".
+    2. The others: the room appears in the list on the same page at once - click "Join". A game that is played alone
+       also says for a few seconds when a room opens.
+    3. Host: when all are listed, click "Start the game for everyone". Then as below from step 5.
+  The launchers of a public room stay open, unseen, while the game runs: the connection goes through them.
+  The list is a public notice board on the internet (ntfy.sh). It says the host's name and how many are in, never an
+  address; the PCs then connect directly through their routers, sealed, and nothing of the game passes a server. Two
+  players whose routers are both "strict" cannot meet this way: use a private room. "Show public rooms" off: no
+  connection to the notice board at all.
+
+  A private room (home network or internet, with an invite code)
     1. All: start "Thrill Drive 3 Launcher.exe" and open Network / Link.
-    2. Host (one of you): enter your name and click "Open a room". The launcher shows an invite code
+    2. Host (one of you): enter your name and click "Open a private room". The launcher shows an invite code
        (like K7QF-2M9A-XP3D). Send it to the others, by chat for example ("Copy" puts it into the clipboard).
     3. The others: enter your name, type or paste the code under "Join the room" and click "Join".
        In the same home network no code is needed: click "Rooms in the local network" and pick the room.
@@ -87,7 +98,7 @@ Linked play: racing against other PCs (open for testing)
     6. After the race everyone is back at the title, and the next race starts the same way (step 5).
   The launcher gives every PC its own cabinet number and sets the rest: nothing has to be entered by hand.
 
-  If "Open a room" cannot open the room for the internet: the launcher asks your router to let the others in, and some
+  If "Open a private room" cannot open the room for the internet: the launcher asks your router to let the others in, and some
   routers refuse. Then pass the port on by hand in the router (UDP 5790 and TCP 5790 to the host PC), or let another
   player be the host. In the home network this does not matter.
 
@@ -146,7 +157,8 @@ Folders
   textures\replace     texture packs; textures\dump: exported textures
   data\launcher        the launcher's background and setup.pak (PCSX2 for the first start, one file)
   data\game            the unpacked game data
-  data\elf             program files; run.log holds the messages of the last start
+  data\elf             program files; run.log holds the messages of the last start and, after a crash, the
+                       crash report; run.previous.log is the start before (send both with a bug report)
   data\save            settings of the test menu and best lists
   thrilldrive3.ini     settings
 

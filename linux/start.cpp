@@ -30,6 +30,11 @@ bool td3LinuxStart()
 	fs::create_directories(data / "save", ec);
 	if (data.parent_path() != root) ::setenv("TD3_INI", (root / "thrilldrive3.ini").c_str(), 0);
 	fs::current_path(elf, ec);
-	if (!::isatty(1) && !std::getenv("TD3_NO_LOG") && std::freopen("run.log", "w", stdout)) ::dup2(::fileno(stdout), 2);
+	if (!::isatty(1) && !std::getenv("TD3_NO_LOG"))
+	{
+		std::error_code none; // there is none at the first start
+		fs::rename("run.log", "run.previous.log", none);
+		if (std::freopen("run.log", "w", stdout)) ::dup2(::fileno(stdout), 2);
+	}
 	return !ec;
 }

@@ -310,6 +310,9 @@ namespace td3
             {"link.smooth", [&](Text v) { readBool(v, linkSmooth); }},
             {"link.upnp", [&](Text v) { readBool(v, upnp); }},
             {"link.lobby", [&](Text v) { lobby = v; }},
+            {"link.rooms_show", [&](Text v) { readBool(v, roomsShow); }},
+            {"link.rooms_notice", [&](Text v) { readBool(v, roomsNotice); }},
+            {"link.rooms_server", [&](Text v) { if (!v.empty()) roomsServer = v; }},
             {"audio.volume", [&](Text v) { readInt(v, 0, 100, volume); }},
             {"analog.steer_axis", [&](Text v) { controls.steer = parseAxis(v); }},
             {"analog.accel_axis", [&](Text v) { controls.accel = parseAxis(v); }},
@@ -455,6 +458,11 @@ namespace td3
             << "smooth = " << linkSmooth << "\n"
             << "upnp = " << upnp << "\n"
             << "lobby = " << lobby << "\n"
+            << "; public rooms: rooms_show: the list of rooms that are open anywhere, in the launcher; rooms_notice: a line over the\n"
+            << "; game's picture when one opens; rooms_server: the ntfy server that carries the list (everybody uses the same)\n"
+            << "rooms_show = " << roomsShow << "\n"
+            << "rooms_notice = " << roomsNotice << "\n"
+            << "rooms_server = " << roomsServer << "\n"
             << "\n; action = key, several with OR between them\n[digital]\n";
         const auto binding = [&](const std::map<std::string, std::string> &list, const char *id) {
             const auto found = list.find(id);

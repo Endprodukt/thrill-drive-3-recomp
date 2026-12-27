@@ -87,6 +87,15 @@ namespace td3
         std::deque<Job> g_jobs;
         bool g_writer = false;
 
+        // Im Rennen gelesene Bilder der Packs (g_mutex): was gelesen werden soll und was gerade gelesen wird
+        constexpr auto kWaitPerFrame = std::chrono::microseconds(2000); // so lange wartet ein Bild des Spiels höchstens darauf
+        std::deque<uint64_t> g_loads;
+        std::unordered_set<uint64_t> g_loading;
+        std::condition_variable g_loadWanted, g_loaded;
+        constexpr int kLoaders = 3; // so viele Threads lesen und entpacken zugleich
+        bool g_loader = false, g_racing = false;
+        std::chrono::microseconds g_waited{0};
+
         std::atomic<bool> g_active{false}; // einer der beiden Schalter ist an
         std::atomic<int> g_packPictures{0}, g_replaced{0}, g_exported{0}, g_known{0};
 
@@ -338,13 +347,63 @@ namespace td3
             return picture->pixels.empty() ? nullptr : picture;
         }
 
-        std::shared_ptr<Picture> replacement(uint64_t hash)
+        auto keep(uint64_t hash, std::shared_ptr<Picture> picture)
+        {
+            g_cacheBytes += picture->bytes();
+            picture->used = ++g_use;
+            const auto cached = g_cache.emplace(hash, std::move(picture)).first;
+            // Zu viel im Speicher: die am längsten nicht benutzten Bilder gehen wieder
+            while (g_cacheBytes > kCacheBytes && g_cache.size() > 1)
+            {
+                auto oldest = g_cache.end();
+                for (auto it = g_cache.begin(); it != g_cache.end(); ++it)
+                    if (it != cached && (oldest == g_cache.end() || it->second->used < oldest->second->used))
+                        oldest = it;
+                if (oldest == g_cache.end())
+                    break;
+                g_cacheBytes -= oldest->second->bytes();
+                g_cache.erase(oldest);
+            }
+            return cached;
+        }
+
+        void loadJobs()
+        {
+            std::unique_lock lock(g_mutex);
+            for (;;)
+            {
+                g_loadWanted.wait(lock, [] { return !g_loads.empty(); });
+                const uint64_t hash = g_loads.front();
+                g_loads.pop_front();
+                const auto source = g_index.find(hash);
+                std::shared_ptr<Picture> picture;
+                if (source != g_index.end())
+                {
+                    const Source from = source->second;
+                    lock.unlock();
+                    picture = load(from);
+                    lock.lock();
+                }
+                g_loading.erase(hash);
+                if (g_index.count(hash) && !g_cache.count(hash)) // (sonst wurde der Ordner inzwischen neu eingelesen)
+                {
+                    if (picture)
+                        keep(hash, std::move(picture));
+                    else
+                        g_index.erase(hash); // nicht lesbar: nicht bei jedem Laden wieder versuchen
+                }
+                g_loaded.notify_all();
+                GSHdTexturesArrived();
+            }
+        }
+
+        std::shared_ptr<Picture> replacement(uint64_t hash, std::unique_lock<std::mutex> &lock)
         {
             const auto source = g_index.find(hash);
             if (source == g_index.end())
                 return nullptr;
             auto cached = g_cache.find(hash);
-            if (cached == g_cache.end())
+            if (cached == g_cache.end() && !g_racing)
             {
                 std::shared_ptr<Picture> picture = load(source->second);
                 if (!picture)
@@ -352,19 +411,34 @@ namespace td3
                     g_index.erase(source); // nicht lesbar: nicht bei jedem Laden wieder versuchen
                     return nullptr;
                 }
-                g_cacheBytes += picture->bytes();
-                cached = g_cache.emplace(hash, std::move(picture)).first;
-                // Zu viel im Speicher: die am längsten nicht benutzten Bilder gehen wieder
-                while (g_cacheBytes > kCacheBytes && g_cache.size() > 1)
+                cached = keep(hash, std::move(picture));
+            }
+            else if (cached == g_cache.end())
+            {
+                if (g_loading.insert(hash).second)
                 {
-                    auto oldest = g_cache.end();
-                    for (auto it = g_cache.begin(); it != g_cache.end(); ++it)
-                        if (it != cached && (oldest == g_cache.end() || it->second->used < oldest->second->used))
-                            oldest = it;
-                    if (oldest == g_cache.end())
-                        break;
-                    g_cacheBytes -= oldest->second->bytes();
-                    g_cache.erase(oldest);
+                    g_loads.push_back(hash);
+                    if (!g_loader)
+                    {
+                        g_loader = true;
+                        for (int i = 0; i < kLoaders; ++i)
+                            std::thread(loadJobs).detach();
+                    }
+                    g_loadWanted.notify_one();
+                }
+                // Kleine Bilder sind gleich da: darauf wartet das Spiel kurz, damit möglichst nichts später erscheint
+                if (g_waited < kWaitPerFrame)
+                {
+                    const auto from = Clock::now();
+                    g_loaded.wait_for(lock, kWaitPerFrame - g_waited, [hash] { return g_cache.count(hash) != 0 || g_index.count(hash) == 0; });
+                    g_waited += std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - from);
+                }
+                cached = g_cache.find(hash);
+                if (cached == g_cache.end())
+                {
+                    if (g_index.count(hash))
+                        GSHdAskAgain();
+                    return nullptr;
                 }
             }
             cached->second->used = ++g_use;
@@ -491,7 +565,7 @@ namespace td3
                 part = cut(pixels, width, partWidth, partHeight);
             }
             uint64_t hash = hashPixels(partWidth, partHeight, part.empty() ? pixels : part);
-            std::lock_guard lock(g_mutex);
+            std::unique_lock lock(g_mutex);
             // Ein Bild 256x192 in einer Textur 256x256 (Hintergrund des Abspanns) ist am Puffer nicht zu erkennen: gibt es für die
             // ganze Textur nichts, gilt ein Bild im Pack mit dem Namen des oberen Teils.
             if (part.empty() && g_replace && width == 256 && height == 256 && !g_index.empty() && !g_index.count(hash))
@@ -530,7 +604,7 @@ namespace td3
             }
             if (g_replace)
             {
-                if (const std::shared_ptr<Picture> picture = replacement(hash))
+                if (const std::shared_ptr<Picture> picture = replacement(hash, lock))
                 {
                     if (!picture->blocks.data.empty())
                     {
@@ -640,11 +714,13 @@ namespace td3
         GSHdReloadTextures();
     }
 
-    void texturesFrame()
+    void texturesFrame(bool racing)
     {
         if (!g_active.load(std::memory_order_relaxed))
             return;
         std::lock_guard lock(g_mutex);
+        g_racing = racing;
+        g_waited = std::chrono::microseconds(0);
         if (g_export)
             releasePending();
     }

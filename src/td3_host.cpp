@@ -5,6 +5,7 @@
 #include "td3_link.h"
 #include "td3_telemetry.h"
 #include "td3_outputs.h"
+#include "td3_reach.h"
 #include "td3_room.h"
 #include "td3_achievements.h"
 #include "td3_textures.h"
@@ -22,6 +23,7 @@
 #include <cstring>
 #include <filesystem>
 #include <iterator>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -376,6 +378,29 @@ namespace
             }
         }
 
+        // Allein gespielt: die Liste der öffentlichen Räume wird mitgehört (td3_reach.h), und ein Raum, der öffnet, steht
+        // einige Sekunden als Zeile über dem Bild; kurz nach dem Start die, die schon offen sind. [link] rooms_show, rooms_notice.
+        void roomsNotice(bool alone, double t, double running)
+        {
+            reach::listen(alone && m_settings.roomsShow && m_settings.roomsNotice, m_settings.roomsServer);
+            if (!alone || t < m_roomsNext || running < 8.0)
+                return;
+            m_roomsNext = t + 0.5;
+            std::vector<reach::Room> fresh;
+            for (const reach::Room &r : reach::rooms())
+                if (!r.playing && !r.full() && m_roomsKnown.insert(r.id).second)
+                    fresh.push_back(r);
+            if (fresh.empty())
+                return;
+            if (fresh.size() == 1)
+                m_note = (fresh[0].name.empty() || fresh[0].name == "Player" ? std::string("Somebody") : fresh[0].name) + " has a room open (" + std::to_string(fresh[0].players) +
+                         " of " + std::to_string(fresh[0].cabinets) + ") - launcher, Network / Link: join";
+            else
+                m_note = std::to_string(fresh.size()) + " public rooms are open - launcher, Network / Link: join";
+            m_noteUntil = t + 8.0;
+            room::log("public rooms: notice over the game - %s", m_note.c_str());
+        }
+
         void linkNotice(td3::LinkPhase own)
         {
             const td3::LinkStatus st = td3::linkStatus();
@@ -389,6 +414,7 @@ namespace
                 count += st.cabinet[id].here;
             const auto label = [&](int id) { return st.cabinet[id].name.empty() ? "Cabinet " + std::to_string(id) : st.cabinet[id].name; };
             const auto linked = [&](const std::string &what) { return what + " - " + std::to_string(count + 1) + " players are linked"; };
+            roomsNotice(st.mode == 0, t, running);
             if (!st.mode)
             {
                 if (!st.problem.empty() && running < 20.0)
@@ -652,7 +678,7 @@ namespace
                     players++;
                 td3::achievementsFrame(m_phase, players, car);
             }
-            td3::texturesFrame();
+            td3::texturesFrame(m_phase == td3::LinkPhase::Racing);
             if (!m_open)
                 m_controls.ffb_update(wheel);
             else if (m_hub.ffb_active())
@@ -743,6 +769,8 @@ namespace
         double m_hitLost = -1.0; // seit wann das Auto fehlt (-1: es ist da)
         std::string m_note;       // ein Hinweis im Bild
         double m_noteUntil = 0.0;
+        double m_roomsNext = 0.0;              // roomsNotice: nächster Blick auf die Liste
+        std::set<std::string> m_roomsKnown;    // ... und die Räume, die schon gesagt sind
         double m_shownAt = 0.0;   // seit wann das Spiel zu sehen ist
         bool m_raceShown = false; // das Rennen ist geladen
         bool m_linked = false;    // es war schon jemand verbunden

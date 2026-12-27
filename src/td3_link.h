@@ -19,6 +19,8 @@ namespace td3
     // Was geschieht, steht in network.log (td3_room.h), alle zehn Sekunden mit Zählern, Ping und Verlust.
     // Prüfschalter: TD3_LINK_LAG=<ms> (je Weg), TD3_LINK_JITTER=<ms>, TD3_LINK_LOSS=<%>, TD3_LINK_DUP=<%> wirken auf
     // alles, was ankommt.
+    constexpr uint8_t kLinkVersion = 4; // Fassung des Protokolls: nur gleiche spielen zusammen
+
     struct LinkPacket
     {
         std::vector<uint8_t> data;

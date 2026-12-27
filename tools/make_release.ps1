@@ -81,6 +81,8 @@ if ($Public) {
 # Sicherung: keine Spieldateien im Paket
 $bad = Get-ChildItem $out -Recurse -File | Where-Object { $_.Extension -in '.chd', '.elf', '.irx', '.afs', '.img', '.adx', '.pdb' -or $_.Name -match '^(ps2-|ps2_|kek|eks|cks|civ|ds2430)' }
 if ($bad) { throw "Spieldateien im Paket: $($bad.FullName -join ', ')" }
+# Namen der Funktionen zu Absturzmeldungen aus diesem Paket (tools/crash_names.py); bleibt hier, kommt nicht ins Paket
+Copy-Item "$bin\ps2EntryRunner.map" "$root\release\Thrill-Drive-3-Recomp-win64.map"
 $zip = "$root\release\Thrill-Drive-3-Recomp-win64.zip"
 if (Test-Path $zip) { Remove-Item $zip -Confirm:$false }
 if ($Public) { Compress-Archive $out $zip; $zip }

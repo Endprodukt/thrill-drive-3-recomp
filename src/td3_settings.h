@@ -168,6 +168,9 @@ namespace td3
         std::string playerName = "Player"; // im Raum des Launchers
         bool upnp = true;                  // ein Raum bittet den Router, den Port weiterzuleiten
         std::string lobby;                 // Adresse einer Raumliste (td3_room.h), leer: keine
+        bool roomsShow = true;             // öffentliche Räume (td3_reach.h): die Liste der gerade offenen Räume im Launcher
+        bool roomsNotice = true;           // ... und eine Zeile über dem Bild des Spiels, wenn einer öffnet
+        std::string roomsServer = "https://ntfy.sh"; // der ntfy-Server, der die Liste trägt
         // [digital], [gamepad], [analog], [keyboard_analog], [controls], [ffb]
         ControlSettings controls;
         FfbSettings ffb;

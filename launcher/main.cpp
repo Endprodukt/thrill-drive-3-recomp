@@ -120,11 +120,16 @@ namespace
                                                  ImVec2(view.Pos.x + view.Size.x, view.Pos.y + view.Size.y), uv0, uv1);
     }
 
+#ifdef _WIN32
+    HANDLE g_game = nullptr; // das Spiel eines öffentlichen Raums: der Launcher wartet auf sein Ende (er hält die Leitung)
+#endif
+
     bool startGame(const fs::path &data, const fs::path &game)
     {
         const fs::path folder = data / "elf";
         std::error_code ec;
         fs::create_directories(data / "save", ec);
+        fs::rename(folder / "run.log", folder / "run.previous.log", ec); // das Log vom letzten Mal bleibt einmal liegen
 #ifdef _WIN32
         // Ohne Konsolenfenster; die Ausgaben stehen in elf/run.log.
         SECURITY_ATTRIBUTES inherit{sizeof(inherit), nullptr, TRUE};
@@ -145,10 +150,13 @@ namespace
             return false;
         AllowSetForegroundWindow(process.dwProcessId);
         CloseHandle(process.hThread);
-        CloseHandle(process.hProcess);
+        if (launcher::roomHoldsLine())
+            g_game = process.hProcess;
+        else
+            CloseHandle(process.hProcess);
         return true;
 #else
-        return launcher::start(game, "td3.elf", folder, folder / "run.log");
+        return launcher::start(game, "td3.elf", folder, folder / "run.log", launcher::roomHoldsLine());
 #endif
     }
 
@@ -654,5 +662,16 @@ int main()
 #else
     launcher::closeWindow(window);
 #endif
+    // Das Spiel eines öffentlichen Raums läuft über die Leitung dieses Programms: unsichtbar bleiben, bis es endet
+#ifdef _WIN32
+    if (g_game)
+    {
+        WaitForSingleObject(g_game, INFINITE);
+        CloseHandle(g_game);
+    }
+#else
+    launcher::waitForGame();
+#endif
+    launcher::roomEnd();
     return 0;
 }

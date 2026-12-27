@@ -38,5 +38,7 @@ T
 [ ! -f /usr/share/doc/libwebp7/copyright ] || install -m 644 /usr/share/doc/libwebp7/copyright "$work/$name/licences/libwebp.txt"
 if find "$work" -iname '*.chd' -o -iname '*.elf' -o -iname '*.irx' -o -iname '*.afs' -o -iname '*.img' | grep .; then echo "game files in the package"; exit 1; fi
 tar -C "$work" --owner=0 --group=0 -czf "$target/Thrill-Drive-3-Recomp-linux64.tar.gz" "$name"
+# the names of the functions for crash reports of this package (tools/crash_names.py); stays here
+nm -nC "$out/build/ps2xRuntime/ps2EntryRunner" > "$target/Thrill-Drive-3-Recomp-linux64.map"
 rm -r "$work"
 ls -l "$target/Thrill-Drive-3-Recomp-linux64.tar.gz"

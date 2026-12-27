@@ -38,5 +38,7 @@ namespace launcher
 	// the desktop's own dialog; empty: nothing was chosen
 	std::filesystem::path chooseFile(const char *name, const char *ending);
 	// turns this process into the program, its output in the file log; comes back only when that fails
-	bool start(const std::filesystem::path &program, const char *argument, const std::filesystem::path &folder, const std::filesystem::path &log);
+	// stay: the launcher goes on beside the program (a public room's line runs through it); waitForGame() then waits for its end
+	bool start(const std::filesystem::path &program, const char *argument, const std::filesystem::path &folder, const std::filesystem::path &log, bool stay = false);
+	void waitForGame();
 }

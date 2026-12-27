@@ -10,6 +10,7 @@
 
 #include <atomic>
 #include <fcntl.h>
+#include <sys/wait.h>
 #include <fstream>
 #include <iterator>
 #include <mutex>
@@ -154,8 +155,29 @@ std::filesystem::path chooseFile(const char *name, const char *ending)
 	return std::filesystem::path(answer.path);
 }
 
-bool start(const std::filesystem::path &program, const char *argument, const std::filesystem::path &folder, const std::filesystem::path &log)
+namespace { pid_t g_game = 0; }
+
+void waitForGame()
 {
+	int status = 0;
+	if (g_game > 0) ::waitpid(g_game, &status, 0);
+	g_game = 0;
+}
+
+bool start(const std::filesystem::path &program, const char *argument, const std::filesystem::path &folder, const std::filesystem::path &log, bool stay)
+{
+	if (stay)
+	{
+		const pid_t child = ::fork();
+		if (child < 0) return false;
+		if (child > 0) { g_game = child; return true; }
+		if (::chdir(folder.c_str()) == 0)
+		{
+			if (const int out = ::open(log.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644); out >= 0) { ::dup2(out, 1); ::dup2(out, 2); }
+			::execl(program.c_str(), program.c_str(), argument, nullptr);
+		}
+		::_exit(127);
+	}
 	// The game takes the launcher's place: whoever started the launcher (Steam, RecompLauncher) still has it in hand.
 	if (::chdir(folder.c_str()) != 0) return false;
 	if (const int out = ::open(log.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644); out >= 0) { ::dup2(out, 1); ::dup2(out, 2); }

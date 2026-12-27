@@ -581,7 +581,7 @@
     {
       "id": "logs",
       "label": "Open Log Folder",
-      "help": "run.log: what the game printed on its last start.",
+      "help": "run.log: what the game printed on its last start, and the crash report if it crashed. run.previous.log: the start before.",
       "open": "logs"
     },
     {
