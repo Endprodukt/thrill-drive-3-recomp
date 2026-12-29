@@ -15,7 +15,7 @@ Straßen und Passanten (26.12.2026, STATUS): im HD-Pack (WebP und BC7) und auf D
 
 Ruckler suchen: Bleibt das Bild stehen, zuerst die PS2-Takte prüfen (`TD3_THREADS=1`: „laufend 0“ bei bereitem Hauptthread heißt, die Laufzeit wartet auf die Uhr). Das Spiel läuft seit dem 26.12.2026 mit achtfachem Rechentakt (`setGuestSpeed(8)`, STATUS).
 
-Linux (26.12.2026, [LINUX.md](LINUX.md)): Programm, Launcher, Ersteinrichtung und Paket sind fertig, geprüft nur in WSL. Offen: Probe auf dem Steam Deck. Veröffentlicht ist v0.1.1; neue Releases nur auf Zuruf des Nutzers. Eintrag bei RecompLauncher: siehe STATUS.
+Linux (26.12.2026, [LINUX.md](LINUX.md)): Programm, Launcher, Ersteinrichtung und Paket sind fertig, geprüft nur in WSL. Offen: Probe auf dem Steam Deck. Veröffentlicht ist v0.1.2; neue Releases nur auf Zuruf des Nutzers. Eintrag bei RecompLauncher: siehe STATUS.
 
 Verkehr (26.12.2026, `src/td3_traffic.cpp`, STATUS): erscheint bis 700 m voraus (`kAppear`); offen ist das Urteil des Nutzers auf Autobahnen.
 
