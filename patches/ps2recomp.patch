@@ -2026,10 +2026,10 @@ index f7274a9..7daac6d 100644
  };
 diff --git a/ps2xRuntime/include/runtime/gs/gs_hd.h b/ps2xRuntime/include/runtime/gs/gs_hd.h
 new file mode 100644
-index 0000000..52dc7ea
+index 0000000..6370a0f
 --- /dev/null
 +++ b/ps2xRuntime/include/runtime/gs/gs_hd.h
-@@ -0,0 +1,327 @@
+@@ -0,0 +1,335 @@
 +#pragma once
 +
 +// High resolution rendering of the GS command stream. The recorder runs where the CPU backend would
@@ -2235,6 +2235,8 @@ index 0000000..52dc7ea
 +    void Draw(const GSPrimitiveBatch &batch, uint64_t clutGeneration, const PaletteFn &palette);
 +    // Local memory in this rectangle was written by something other than a primitive.
 +    void MemoryWritten(uint32_t psm, uint32_t bp, uint32_t bw, uint32_t x, uint32_t y, uint32_t width, uint32_t height);
++    // Local memory is about to be read by a transfer; pictures drawn by the graphics card are not in it.
++    void MemoryRead(uint32_t psm, uint32_t bp, uint32_t bw, bool toHost);
 +    void EndFrame(const GSPresentationRequest &display);
 +    // The game reads the depth around the sun to see how much of it is hidden, but nothing is drawn into local memory.
 +    // From the first question on, a coarse grid keeps where the scene has something standing in it.
@@ -2277,12 +2279,18 @@ index 0000000..52dc7ea
 +    void WidenOwnCar();
 +    void MeasureBonnet(size_t begin, size_t end);
 +    void CoverSight(const GSDrawState &state, uint32_t firstVertex, uint64_t texture);
++    // PS2X_GS_GAPS=1 names, once each, what the game asks for and this renderer leaves out.
++    const Target *DrawnAt(uint32_t block) const;
++    void NoteGaps(const GSDrawState &state, bool samplesTarget);
++    void NoteGap(const char *what, uint32_t block, uint32_t width, uint32_t psm, uint32_t more);
 +
 +    std::shared_ptr<GSHdQueue> m_queue;
 +    std::vector<GSHdHudArea> m_hudAreas;
 +    const uint8_t *m_vram = nullptr;
 +    std::unique_ptr<GSHdFrame> m_frame;
 +    uint64_t m_frameNumber = 0;
++    std::unordered_set<uint64_t> m_gapsNoted;
++    std::unordered_set<uint32_t> m_depthBases; // only kept while gaps are noted
 +    std::deque<Target> m_targets; // references stay valid while it grows
 +
 +    // The last draw, which further primitives with the same state join.
@@ -3415,7 +3423,7 @@ index 5e9a446..8ef29f8 100644
      void SifCheckStatRpc(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime);
      void SifSetRpcQueue(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime);
 diff --git a/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp b/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp
-index 010bda4..d919185 100644
+index 010bda4..fc00989 100644
 --- a/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp
 +++ b/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp
 @@ -1,5 +1,7 @@
@@ -3818,7 +3826,16 @@ index 010bda4..d919185 100644
      uint32_t bytesPerPixel = 0u;
      switch (dpsm)
      {
-@@ -3955,6 +4094,9 @@ void GSCpuBackend::PerformLocalToLocalTransfer()
+@@ -3933,6 +4072,8 @@ void GSCpuBackend::PerformLocalToLocalTransfer()
+         return;
+     }
+ 
++    if (m_hdRecorder)
++        m_hdRecorder->MemoryRead(m_transfer.bitbltbuf.spsm, m_transfer.bitbltbuf.sbp, m_transfer.bitbltbuf.sbw, false);
+     for (uint32_t pixel = 0; pixel < total; ++pixel)
+     {
+         uint32_t x = pixel % rrw;
+@@ -3955,6 +4096,9 @@ void GSCpuBackend::PerformLocalToLocalTransfer()
                            value);
      }
  
@@ -3828,13 +3845,15 @@ index 010bda4..d919185 100644
      m_transferState.copiedPixels = total;
      m_transferState.direction = 3u;
  }
-@@ -3973,16 +4115,20 @@ void GSCpuBackend::PerformLocalToHostTransfer()
+@@ -3973,16 +4117,22 @@ void GSCpuBackend::PerformLocalToHostTransfer()
      const uint32_t bpp = static_cast<uint32_t>(GSMem::BitsPerPixel(static_cast<GSMem::PixelStorageMode>(spsm)));
      const uint32_t total = rrw * rrh;
      m_localToHostBuffer.reserve((static_cast<size_t>(total) * bpp + 7u) / 8u);
 +    const bool sight = m_hdRecorder && (spsm == GS_PSM_Z32 || spsm == GS_PSM_Z24 || spsm == GS_PSM_Z16 || spsm == GS_PSM_Z16S);
 +    if (sight)
 +        m_hdRecorder->AskSight(m_transfer.bitbltbuf.sbp);
++    else if (m_hdRecorder)
++        m_hdRecorder->MemoryRead(spsm, m_transfer.bitbltbuf.sbp, sbw, true);
  
      for (uint32_t pixel = 0u; pixel < total; ++pixel)
      {
@@ -3854,7 +3873,7 @@ index 010bda4..d919185 100644
          switch (bpp)
          {
          case 32:
-@@ -4094,6 +4240,8 @@ bool GSCpuBackend::ClearFramebufferNow(const GSContext &context, uint32_t rgba)
+@@ -4094,6 +4244,8 @@ bool GSCpuBackend::ClearFramebufferNow(const GSContext &context, uint32_t rgba)
                  write(m_vram, fbp, fbw, x, y, sixteen ? (pixel & 0xFFFFu) : pixel);
              }
      };
@@ -3865,10 +3884,10 @@ index 010bda4..d919185 100644
      {
 diff --git a/ps2xRuntime/src/lib/gs/gs_hd_recorder.cpp b/ps2xRuntime/src/lib/gs/gs_hd_recorder.cpp
 new file mode 100644
-index 0000000..146ba6f
+index 0000000..0c91545
 --- /dev/null
 +++ b/ps2xRuntime/src/lib/gs/gs_hd_recorder.cpp
-@@ -0,0 +1,904 @@
+@@ -0,0 +1,971 @@
 +#include "runtime/gs/gs_hd.h"
 +#include "runtime/gs/gs_texel.h"
 +#include "runtime/gs/gs_texture_page_cache.h"
@@ -3878,6 +3897,8 @@ index 0000000..146ba6f
 +#include <algorithm>
 +#include <atomic>
 +#include <cmath>
++#include <cstdio>
++#include <cstdlib>
 +#include <cstring>
 +#include <iterator>
 +
@@ -3907,6 +3928,18 @@ index 0000000..146ba6f
 +    // surfaces then show through each other and flicker; the uncut value comes with the texture coordinates.
 +    constexpr double kDepthPerQ = 167772.16;
 +    constexpr double kDepthTolerance = 2.0;
++    // What the renderers' depth, in sixteenths, can still tell from the next whole number.
++    constexpr float kDepthRest = 15.0f / 16.0f;
++
++    bool noteGaps()
++    {
++        static const bool on = []()
++        {
++            const char *value = std::getenv("PS2X_GS_GAPS");
++            return value && *value && *value != '0';
++        }();
++        return on;
++    }
 +
 +    inline uint64_t mix(uint64_t hash, uint64_t value)
 +    {
@@ -4095,6 +4128,49 @@ index 0000000..146ba6f
 +        if (target.valid && target.key.fbp * 32u == tex.tbp0 && target.key.fbw == tex.tbw)
 +            return &target;
 +    return nullptr;
++}
++
++const GSHdRecorder::Target *GSHdRecorder::DrawnAt(uint32_t block) const
++{
++    for (const Target &target : m_targets)
++        if (target.valid && block >= target.key.fbp * 32u && block < target.key.fbp * 32u + target.key.fbw * 32u * (kTargetHeight / 32u))
++            return &target;
++    return nullptr;
++}
++
++void GSHdRecorder::NoteGap(const char *what, uint32_t block, uint32_t width, uint32_t psm, uint32_t more)
++{
++    const uint64_t place = static_cast<uint64_t>(block) | (static_cast<uint64_t>(width) << 14) | (static_cast<uint64_t>(psm) << 20) | (static_cast<uint64_t>(more) << 26);
++    if (!m_gapsNoted.insert(mix(hashBytes(what, std::strlen(what) / 8u * 8u, 0x6A7ull), place)).second)
++        return;
++    std::printf("[gs:gap] picture %llu: %s (block 0x%x, width %u, format 0x%x, 0x%x)\n", static_cast<unsigned long long>(m_frameNumber), what, block, width, psm, more);
++    std::fflush(stdout);
++}
++
++void GSHdRecorder::NoteGaps(const GSDrawState &state, bool samplesTarget)
++{
++    const GSContext &ctx = state.context;
++    if (state.prim.tme && !samplesTarget && DrawnAt(ctx.tex0.tbp0))
++        NoteGap("texture out of a drawn picture's memory", ctx.tex0.tbp0, ctx.tex0.tbw, ctx.tex0.psm, static_cast<uint32_t>(ctx.tex0.tw) << 4 | ctx.tex0.th);
++    m_depthBases.insert(ctx.zbuf.zbp * 32u);
++    if (state.prim.tme && !samplesTarget && m_depthBases.count(ctx.tex0.tbp0) != 0u)
++        NoteGap("texture out of the depth buffer", ctx.tex0.tbp0, ctx.tex0.tbw, ctx.tex0.psm, static_cast<uint32_t>(ctx.tex0.tw) << 4 | ctx.tex0.th);
++    if ((ctx.test & 0x4000u) != 0u)
++        NoteGap("test of the target's alpha", ctx.frame.fbp * 32u, ctx.frame.fbw, ctx.frame.psm, static_cast<uint32_t>(ctx.test >> 15) & 1u);
++    if (state.pabe && state.prim.abe)
++        NoteGap("blending switched pixel by pixel", ctx.frame.fbp * 32u, ctx.frame.fbw, ctx.frame.psm, 0u);
++    for (uint32_t shift = 0; shift < 32u; shift += 8u)
++        if (const uint32_t part = (ctx.frame.fbmsk >> shift) & 0xFFu; part != 0u && part != 0xFFu)
++        {
++            NoteGap("part of a colour's bits kept", ctx.frame.fbp * 32u, ctx.frame.fbw, ctx.frame.psm, ctx.frame.fbmsk);
++            break;
++        }
++}
++
++void GSHdRecorder::MemoryRead(uint32_t psm, uint32_t bp, uint32_t bw, bool toHost)
++{
++    if (noteGaps() && DrawnAt(bp))
++        NoteGap(toHost ? "a drawn picture read back by the game" : "a drawn picture copied within memory", bp, bw, psm, 0u);
 +}
 +
 +void GSHdRecorder::FlushRefresh(Target &target)
@@ -4327,6 +4403,14 @@ index 0000000..146ba6f
 +        else if (state.prim.tme && state.textureWidth <= 128u && state.textureHeight <= 128u)
 +            target.wide = true;
 +    }
++    // A flat picture in the scene, such as the glow of a car's lamp, only comes with the whole number. The console compares
++    // it with whole numbers, so it shows on whatever lies within the same step. Here the scene keeps its fractions, and far
++    // away, where a step is many metres, the glow would vanish and return with the fraction of the car behind it.
++    const bool atLeast = (state.context.test & 0x10000u) != 0u && ((state.context.test >> 17) & 3u) == 2u;
++    if (flat && !stretch && atLeast && state.context.zbuf.zmask)
++        for (uint32_t i = 0; i < count; ++i)
++            if (in[i].z > 0.0f)
++                in[i].z += kDepthRest;
 +    for (uint32_t i = 0; i < count; ++i)
 +        in[i].anchor = stretch ? GSHdVertex::Stretch : GSHdVertex::World;
 +
@@ -4445,6 +4529,8 @@ index 0000000..146ba6f
 +            op.texture = Texture(state, clutGeneration, palette);
 +        }
 +    }
++    if (noteGaps())
++        NoteGaps(state, op.samplesTarget);
 +    target.valid = true;
 +
 +    op.firstVertex = static_cast<uint32_t>(m_frame->vertices.size());
@@ -4775,10 +4861,10 @@ index 0000000..146ba6f
 +}
 diff --git a/ps2xRuntime/src/lib/gs/gs_hd_renderer.cpp b/ps2xRuntime/src/lib/gs/gs_hd_renderer.cpp
 new file mode 100644
-index 0000000..71f696b
+index 0000000..2e52184
 --- /dev/null
 +++ b/ps2xRuntime/src/lib/gs/gs_hd_renderer.cpp
-@@ -0,0 +1,830 @@
+@@ -0,0 +1,836 @@
 +#include "runtime/gs/gs_hd.h"
 +
 +#if !defined(PLATFORM_VITA)
@@ -4855,7 +4941,7 @@ index 0000000..71f696b
 +uniform int uFogged;
 +uniform vec3 uFogColor;
 +uniform ivec3 uAlphaTest; // function, reference, 0 = draw what passes / 1 = draw what fails
-+uniform vec3 uBlend;      // the new colour is multiplied by x + y * C; z is C, -1 for source alpha, -2 for the target's alpha
++uniform vec3 uBlend;      // the new colour is multiplied by x + y * C; z is C, -1 for source alpha, -2 for the target's alpha, -3 where the old colour counts 1 - C
 +layout(location=0, index=0) out vec4 oColor;
 +layout(location=0, index=1) out vec4 oFactor;
 +bool passes(float a)
@@ -4901,8 +4987,14 @@ index 0000000..71f696b
 +        discard;
 +    if (uFogged != 0)
 +        c.rgb = mix(uFogColor, c.rgb, vFog);
-+    float C = uBlend.z < -1.5 ? texelFetch(uTarget, ivec2(gl_FragCoord.xy), 0).a * 255.0 / 128.0 : uBlend.z < 0.0 ? c.a / 128.0 : uBlend.z;
-+    oColor = vec4(c.rgb / 255.0 * (uBlend.x + uBlend.y * C), c.a / 255.0);
++    vec4 held = uBlend.z < -1.5 ? texelFetch(uTarget, ivec2(gl_FragCoord.xy), 0) : vec4(0.0);
++    float C = uBlend.z < -1.5 ? held.a * 255.0 / 128.0 : uBlend.z < 0.0 ? c.a / 128.0 : uBlend.z;
++    vec3 rgb = c.rgb / 255.0 * (uBlend.x + uBlend.y * C);
++    // The card takes no factor above 1, so its 1 - C stops at 0 and the picture came out up to twice as bright. What the
++    // old colour takes away beyond that is taken away here.
++    if (uBlend.z < -2.5 && C > 1.0)
++        rgb += held.rgb * (1.0 - C);
++    oColor = vec4(rgb, c.a / 255.0);
 +    oFactor = vec4(C);
 +}
 +)";
@@ -5241,7 +5333,7 @@ index 0000000..71f696b
 +        equation = GL_FUNC_REVERSE_SUBTRACT;
 +        withC = 1.0f;
 +    }
-+    glUniform3f(u.blend, plain, withC, factorC);
++    glUniform3f(u.blend, plain, withC, factorC == -2.0f && targetFactor == GL_ONE_MINUS_SRC1_COLOR ? -3.0f : factorC);
 +    glEnable(GL_BLEND);
 +    glBlendEquationSeparate(equation, GL_FUNC_ADD);
 +    glBlendFuncSeparate(GL_ONE, targetFactor, GL_ONE, GL_ZERO);
@@ -5706,7 +5798,7 @@ index 0000000..4c7a57e
 +}
 diff --git a/ps2xRuntime/src/lib/gs/gs_hd_vulkan.cpp b/ps2xRuntime/src/lib/gs/gs_hd_vulkan.cpp
 new file mode 100644
-index 0000000..11f7b9a
+index 0000000..29bf88a
 --- /dev/null
 +++ b/ps2xRuntime/src/lib/gs/gs_hd_vulkan.cpp
 @@ -0,0 +1,2957 @@
@@ -7531,7 +7623,7 @@ index 0000000..11f7b9a
 +    }
 +    push.blend[0] = blend.plain;
 +    push.blend[1] = blend.withC;
-+    push.blend[2] = blend.factorC;
++    push.blend[2] = bends && blend.target == VK_BLEND_FACTOR_ONE_MINUS_SRC1_COLOR ? -3.0f : blend.factorC;
 +    push.blend[3] = static_cast<float>(maxDepth(ctx.zbuf.psm));
 +    push.wrap[2] = static_cast<int32_t>(alphaFunction);
 +    push.wrap[3] = static_cast<int32_t>(alphaReference);
@@ -8741,10 +8833,10 @@ index ec69e25..98ba887 100644
          PixelStorageTraits<P8>::Write(PageTableP8, data, bp, bw, x, y, value);
 diff --git a/ps2xRuntime/src/lib/gs/shaders/gs_draw.frag b/ps2xRuntime/src/lib/gs/shaders/gs_draw.frag
 new file mode 100644
-index 0000000..7c1616f
+index 0000000..b054a4e
 --- /dev/null
 +++ b/ps2xRuntime/src/lib/gs/shaders/gs_draw.frag
-@@ -0,0 +1,93 @@
+@@ -0,0 +1,99 @@
 +#version 450
 +#extension GL_GOOGLE_include_directive : require
 +#include "gs_push.glsl"
@@ -8831,8 +8923,14 @@ index 0000000..7c1616f
 +        discard;
 +    if (pc.fog.w != 0.0)
 +        c.rgb = mix(pc.fog.rgb, c.rgb, pc.air.z > 0.0 ? clearness() : vFog);
-+    float C = pc.blend.z < -1.5 ? texelFetch(uTarget, ivec2(gl_FragCoord.xy), 0).a * 255.0 / 128.0 : pc.blend.z < 0.0 ? c.a / 128.0 : pc.blend.z;
-+    oColor = vec4(c.rgb / 255.0 * (pc.blend.x + pc.blend.y * C), c.a / 255.0);
++    vec4 held = pc.blend.z < -1.5 ? texelFetch(uTarget, ivec2(gl_FragCoord.xy), 0) : vec4(0.0);
++    float C = pc.blend.z < -1.5 ? held.a * 255.0 / 128.0 : pc.blend.z < 0.0 ? c.a / 128.0 : pc.blend.z;
++    vec3 rgb = c.rgb / 255.0 * (pc.blend.x + pc.blend.y * C);
++    // The card takes no factor above 1, so its 1 - C stops at 0 and the picture came out up to twice as bright. What the
++    // old colour takes away beyond that is taken away here.
++    if (pc.blend.z < -2.5 && C > 1.0)
++        rgb += held.rgb * (1.0 - C);
++    oColor = vec4(rgb, c.a / 255.0);
 +    oFactor = vec4(C);
 +#ifdef FLOAT_DEPTH
 +    gl_FragDepth = min(floor(gl_FragCoord.z * 16777215.0), 16777215.0) / 16777215.0;
@@ -9850,7 +9948,7 @@ index 0000000..1681484
 +}
 diff --git a/ps2xRuntime/src/lib/gs/shaders/gs_push.glsl b/ps2xRuntime/src/lib/gs/shaders/gs_push.glsl
 new file mode 100644
-index 0000000..6a6e170
+index 0000000..3241766
 --- /dev/null
 +++ b/ps2xRuntime/src/lib/gs/shaders/gs_push.glsl
 @@ -0,0 +1,12 @@
@@ -9860,7 +9958,7 @@ index 0000000..6a6e170
 +    vec4 view;    // margin, logical width, logical height, HUD shift
 +    vec4 texMap;  // scale and offset from texture coordinates to the sampled image
 +    vec4 region;  // region clamp in texture coordinates
-+    vec4 blend;   // the new colour is multiplied by x + y * C; z is C, -1 for source alpha, -2 for the target's alpha; w: largest depth
++    vec4 blend;   // the new colour is multiplied by x + y * C; z is C, -1 for source alpha, -2 for the target's alpha, -3 where the old colour counts 1 - C; w: largest depth
 +    vec4 fog;     // colour; w: fogged
 +    ivec4 mode;   // textured (2: with windows that shine, 3: with windows to darken), function, texture alpha, 0 = draw what passes the alpha test / 1 = draw what fails
 +    ivec4 wrap;   // wrap u, wrap v, alpha test's function, its reference
