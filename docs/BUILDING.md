@@ -12,4 +12,4 @@ Requirements: Visual Studio 2022 with the ClangCL toolset, CMake, Ninja, Python 
 2. `tools/recompile.ps1` translates the game and builds the program, `tools/build_launcher.ps1` the launcher.
 3. `tools/make_release.ps1` puts the package together (`-Public` adds `source.zip` and a zip of the package).
 
-Linux: [LINUX.md](LINUX.md). More in [STATUS.md](STATUS.md) and [RESUME.md](RESUME.md) (all German).
+Linux: [LINUX.md](LINUX.md). Android: [ANDROID.md](ANDROID.md). More in [STATUS.md](STATUS.md) and [RESUME.md](RESUME.md) (all German).

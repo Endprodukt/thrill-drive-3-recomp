@@ -38,16 +38,29 @@ void Sleep(DWORD ms)
 // Only SDL3 is ever asked for on Linux; what else a module looks for (XInput's Home button) is not there.
 HMODULE LoadLibraryA(LPCSTR path)
 {
+#ifdef __ANDROID__
+	return path && std::strstr(path, "SDL3.dll") ? reinterpret_cast<HMODULE>(::dlopen("libSDL3.so", RTLD_NOW)) : nullptr;
+#endif
 	static char sdl;
 	return path && std::strstr(path, "SDL3.dll") ? reinterpret_cast<HMODULE>(&sdl) : nullptr;
 }
+#ifdef __ANDROID__
+// (the window is SDL's as well there: the pads' end must not take it along)
+FARPROC GetProcAddress(HMODULE h, LPCSTR name) { return !h ? nullptr : std::strcmp(name, "SDL_Quit") == 0 ? reinterpret_cast<FARPROC>(+[] {}) : reinterpret_cast<FARPROC>(::dlsym(h, name)); }
+#else
 FARPROC GetProcAddress(HMODULE h, LPCSTR name) { return h ? reinterpret_cast<FARPROC>(::dlsym(RTLD_DEFAULT, name)) : nullptr; }
+#endif
 BOOL FreeLibrary(HMODULE) { return TRUE; }
 DWORD GetModuleFileNameA(HMODULE, LPSTR out, DWORD size)
 {
+#ifdef __ANDROID__   // (the process is Android's own program; what lies beside this one is in the app's folder: android/native/start.cpp)
+	const char *home = std::getenv("TD3_HOME");
+	const std::string s = home ? std::string(home) + "/td3" : std::string();
+#else
 	char p[4096];
 	const ssize_t n = ::readlink("/proc/self/exe", p, sizeof p - 1);
 	const std::string s(p, n > 0 ? size_t(n) : 0);
+#endif
 	std::snprintf(out, size, "%s", s.c_str());
 	return DWORD(std::min<size_t>(s.size(), size));
 }

@@ -45,6 +45,9 @@ drive. Controls and settings are explained in the package's `README.txt`.
 **Linux / Steam Deck (experimental):** the same with the Linux package: files into `roms`, start
 `Thrill Drive 3 Launcher`, press **PLAY**. Not yet tested on a real Steam Deck.
 
+**Android (in development):** there is no download; the app is built on a PC and takes the game files from the PC
+version's `data` folder. See [docs/ANDROID.md](docs/ANDROID.md) (German).
+
 <a href="https://recomplauncher.com"><picture><source media="(prefers-color-scheme: dark)" srcset="https://recomplauncher.com/assets/press/launcher/badge-light.svg"><img alt="Get it on RecompLauncher" src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" height="48"></picture></a>
 
 ## More

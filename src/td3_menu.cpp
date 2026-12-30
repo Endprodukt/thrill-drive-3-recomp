@@ -230,6 +230,14 @@ namespace td3
             }
 
             ui::SeparatorText("Renderer");
+#ifdef __ANDROID__ // kein Vulkan
+            static const char *const renderers[] = {"OpenGL ES (high resolution)", "CPU (software rasterizer)"};
+            int renderer = s.highResolution ? 0 : 1;
+            if (combo(m, "Renderer", renderer, renderers))
+                s.highResolution = renderer == 0;
+            help("OpenGL ES draws on the graphics chip at the internal resolution below. The CPU renderer is the reference, always "
+                 "640x480 in 4:3. Takes effect at the next start of the game.");
+#else
             static const char *const renderers[] = {"OpenGL (high resolution)", "Vulkan (high resolution)", "CPU (software rasterizer)"};
             int renderer = !s.highResolution ? 2 : s.vulkan ? 1 : 0;
             if (combo(m, "Renderer", renderer, renderers))
@@ -237,6 +245,7 @@ namespace td3
             help("OpenGL and Vulkan draw the same picture on the graphics card at the internal resolution below. Vulkan needs a card and "
                  "driver with Vulkan 1.3; without them the game uses OpenGL. The CPU renderer is the reference, always "
                  "640x480 in 4:3. Takes effect at the next start of the game.");
+#endif
             if (m.inGame && (s.highResolution != m.startedHighResolution || (s.highResolution && s.vulkan != m.startedVulkan)))
                 ImGui::TextColored(kWarning, "The renderer changes at the next start.");
 
@@ -602,6 +611,8 @@ namespace td3
             };
 #ifdef _WIN32
             ImGui::TextWrapped("Thrill Drive 3 for Windows");
+#elif defined(__ANDROID__)
+            ImGui::TextWrapped("Thrill Drive 3 for Android");
 #else
             ImGui::TextWrapped("Thrill Drive 3 for Linux");
 #endif

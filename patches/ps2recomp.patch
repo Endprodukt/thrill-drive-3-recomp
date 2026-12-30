@@ -1,3 +1,17 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index c7c7af5..a0ecf00 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -54,7 +54,8 @@ if(PS2X_IS_ARM_TARGET)
+     FetchContent_MakeAvailable(sse2neon)
+ 
+     include_directories(${sse2neon_SOURCE_DIR})
+-    add_compile_definitions(USE_SSE2NEON)
++    # x86 answers min and max with the second operand when one is not a number or both are zero; the game was tested so.
++    add_compile_definitions(USE_SSE2NEON SSE2NEON_PRECISE_MINMAX=1)
+ 
+     if(PS2X_IS_AARCH64_TARGET AND APPLE)
+         # macOS ARM64 already uses optimal defaults
 diff --git a/ps2xIOP/CMakeLists.txt b/ps2xIOP/CMakeLists.txt
 index 660c9b8..701de20 100644
 --- a/ps2xIOP/CMakeLists.txt
@@ -1569,10 +1583,36 @@ index d1e68cb..6485115 100644
      }
  
 diff --git a/ps2xRuntime/CMakeLists.txt b/ps2xRuntime/CMakeLists.txt
-index 1d95b1f..018f9c0 100644
+index 1d95b1f..44fb05f 100644
 --- a/ps2xRuntime/CMakeLists.txt
 +++ b/ps2xRuntime/CMakeLists.txt
-@@ -384,6 +384,9 @@ add_library(ps2_runtime STATIC
+@@ -71,10 +71,16 @@ else()
+     set(BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+     set(BUILD_GAMES OFF CACHE BOOL "" FORCE)
+ 
+-    if(PS2X_IS_ANDROID)
++    # Thrill Drive 3 on Android: the folder android/ of the game project brings its own raylib (on SDL3), ImGui and window
++    set(TD3_ANDROID_DIR "" CACHE PATH "The game project's folder android/")
++    set(TD3_SDL_DIR "" CACHE PATH "SDL3's source, for TD3_ANDROID_DIR")
++    if(PS2X_IS_ANDROID AND NOT TD3_ANDROID_DIR)
+         set(PLATFORM "Android" CACHE STRING "" FORCE)
+     endif()
+ 
++    if(PS2X_IS_ANDROID AND TD3_ANDROID_DIR)
++        include("${TD3_ANDROID_DIR}/native/deps.cmake")
++    else()
+     FetchContent_Declare(
+         raylib
+         GIT_REPOSITORY "https://github.com/raysan5/raylib.git"
+@@ -82,6 +88,7 @@ else()
+         GIT_PROGRESS TRUE
+     )
+     FetchContent_MakeAvailable(raylib)
++    endif()
+ 
+     if(PS2X_ENABLE_DEBUG_UI AND NOT PS2X_IS_ANDROID)
+         FetchContent_Declare(
+@@ -384,6 +391,9 @@ add_library(ps2_runtime STATIC
      src/lib/gs/ps2_gs_memory.cpp
      src/lib/gs/gs_frontend.cpp
      src/lib/gs/gs_cpu_backend.cpp
@@ -1582,7 +1622,7 @@ index 1d95b1f..018f9c0 100644
      src/lib/ps2_iop_host.cpp
      src/lib/ps2_memory.cpp
      src/lib/ps2_ipu.cpp
-@@ -392,9 +395,11 @@ add_library(ps2_runtime STATIC
+@@ -392,9 +402,11 @@ add_library(ps2_runtime STATIC
      src/lib/ps2_vfs.cpp
      src/lib/ps2_runtime.cpp
      src/lib/ps2_vif1_interpreter.cpp
@@ -1594,7 +1634,7 @@ index 1d95b1f..018f9c0 100644
      src/lib/games_database.cpp
  )
  
-@@ -431,6 +436,11 @@ target_compile_definitions(ps2_runtime PRIVATE
+@@ -431,6 +443,11 @@ target_compile_definitions(ps2_runtime PRIVATE
      PS2X_HAS_FFMPEG=$<BOOL:${PS2X_ENABLE_FFMPEG}>
  )
  
@@ -1606,7 +1646,17 @@ index 1d95b1f..018f9c0 100644
  file(GLOB_RECURSE KERNEL_SRC_FILES CONFIGURE_DEPENDS
      "${CMAKE_CURRENT_SOURCE_DIR}/src/lib/Kernel/*.cpp"
  )
-@@ -464,11 +474,65 @@ else()
+@@ -457,18 +474,74 @@ if(PS2X_IS_ANDROID)
+         ${RUNNER_SRC_FILES}
+     )
+ 
+-    target_link_options(ps2EntryRunner PRIVATE "-Wl,--undefined=ANativeActivity_onCreate")
++    if(NOT TD3_ANDROID_DIR)
++        target_link_options(ps2EntryRunner PRIVATE "-Wl,--undefined=ANativeActivity_onCreate")
++    endif()
+ else()
+     add_executable(ps2EntryRunner
+         ${RUNNER_SRC_FILES}
      )
  endif()
  
@@ -1672,7 +1722,7 @@ index 1d95b1f..018f9c0 100644
  endif()
  
  if(PS2X_ENABLE_RUNNER_PCH)
-@@ -500,6 +564,8 @@ if(PS2X_DEFAULT_BOOT_ELF_DEFINE)
+@@ -500,6 +573,8 @@ if(PS2X_DEFAULT_BOOT_ELF_DEFINE)
  endif()
  
  if(MSVC)
@@ -1681,7 +1731,7 @@ index 1d95b1f..018f9c0 100644
      target_compile_options(ps2EntryRunner PRIVATE /FS)
  endif()
  
-@@ -509,6 +575,59 @@ target_include_directories(ps2_runtime PUBLIC
+@@ -509,14 +584,68 @@ target_include_directories(ps2_runtime PUBLIC
  )
  
  target_link_libraries(ps2_runtime PUBLIC ps2_host_backend ffmpeg ps2_iop)
@@ -1741,19 +1791,32 @@ index 1d95b1f..018f9c0 100644
  target_link_libraries(ps2EntryRunner
      PRIVATE
      ps2_runtime
-@@ -517,6 +636,7 @@ target_link_libraries(ps2EntryRunner
- if(PS2X_ENABLE_DEBUG_UI AND NOT PS2X_IS_VITA AND NOT PS2X_IS_ANDROID)
+ )
+ 
+-if(PS2X_ENABLE_DEBUG_UI AND NOT PS2X_IS_VITA AND NOT PS2X_IS_ANDROID)
++if(PS2X_ENABLE_DEBUG_UI AND NOT PS2X_IS_VITA AND (NOT PS2X_IS_ANDROID OR TD3_ANDROID_DIR))
      target_sources(ps2EntryRunner PRIVATE
          src/lib/ps2_debug_panel.cpp
 +        src/lib/ps2_host_ui.cpp
      )
      target_link_libraries(ps2EntryRunner PRIVATE rlImGui imgui)
      target_compile_definitions(ps2EntryRunner PRIVATE PS2X_ENABLE_DEBUG_UI=1)
+@@ -591,6 +720,10 @@ endif()
+ 
+ if(PS2X_IS_ANDROID)
+     target_sources(ps2EntryRunner PRIVATE src/lib/ps2_android_runtime.cpp)
++    if(TD3_ANDROID_DIR)
++        target_compile_definitions(ps2_runtime PRIVATE PS2X_GLES=1)
++        include("${TD3_ANDROID_DIR}/native/runner.cmake")
++    endif()
+ endif()
+ 
+ install(TARGETS ps2_runtime ps2EntryRunner
 diff --git a/ps2xRuntime/cmake/ReleaseMode.cmake b/ps2xRuntime/cmake/ReleaseMode.cmake
-index ba22f9b..eb652ed 100644
+index ba22f9b..09cb26d 100644
 --- a/ps2xRuntime/cmake/ReleaseMode.cmake
 +++ b/ps2xRuntime/cmake/ReleaseMode.cmake
-@@ -12,28 +12,29 @@ function(EnableFastReleaseMode TargetName)
+@@ -12,28 +12,36 @@ function(EnableFastReleaseMode TargetName)
                  /O2 # speed
                  /Ob2 # inline aggressively
                  /Oi # intrinsics
@@ -1780,6 +1843,13 @@ index ba22f9b..eb652ed 100644
                  >
              )
          endif()
++    elseif(ANDROID)
++        # The same arithmetic as on the PC; an x86 Android device need not have AVX
++        target_compile_options(${TargetName} PRIVATE -O2 -ffp-contract=off -fno-strict-aliasing -fwrapv -ffunction-sections -fdata-sections)
++        if(ANDROID_ABI STREQUAL "x86_64")
++            target_compile_options(${TargetName} PRIVATE -msse4.2)
++        endif()
++        target_link_options(${TargetName} PRIVATE -Wl,--gc-sections)
 +    elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
 +        # The same processors and the same arithmetic as the Windows build (clang-cl): no fused multiply-add, no aliasing rules
 +        target_compile_options(${TargetName} PRIVATE -O2 -mavx2 -ffp-contract=off -fno-strict-aliasing -fwrapv -ffunction-sections -fdata-sections)
@@ -2795,10 +2865,10 @@ index 67c8184..06e4910 100644
               GS &gs, PS2Memory *memory, uint32_t maxCycles);
 diff --git a/ps2xRuntime/include/runtime/ps2_vu1_static.h b/ps2xRuntime/include/runtime/ps2_vu1_static.h
 new file mode 100644
-index 0000000..0d52584
+index 0000000..be0c885
 --- /dev/null
 +++ b/ps2xRuntime/include/runtime/ps2_vu1_static.h
-@@ -0,0 +1,153 @@
+@@ -0,0 +1,157 @@
 +#ifndef PS2_VU1_STATIC_H
 +#define PS2_VU1_STATIC_H
 +
@@ -2811,7 +2881,11 @@ index 0000000..0d52584
 +#include <cmath>
 +#include <cstdint>
 +#include <cstring>
++#if defined(USE_SSE2NEON)
++#include "sse2neon.h"
++#else
 +#include <immintrin.h>
++#endif
 +#include <limits>
 +#include <span>
 +
@@ -4861,23 +4935,34 @@ index 0000000..0c91545
 +}
 diff --git a/ps2xRuntime/src/lib/gs/gs_hd_renderer.cpp b/ps2xRuntime/src/lib/gs/gs_hd_renderer.cpp
 new file mode 100644
-index 0000000..2e52184
+index 0000000..eed58c3
 --- /dev/null
 +++ b/ps2xRuntime/src/lib/gs/gs_hd_renderer.cpp
-@@ -0,0 +1,836 @@
+@@ -0,0 +1,936 @@
 +#include "runtime/gs/gs_hd.h"
 +
 +#if !defined(PLATFORM_VITA)
 +
 +#include "raylib.h"
 +#include "rlgl.h"
++#if defined(PS2X_GLES) // Android: OpenGL ES 3
++#include <GLES3/gl3.h>
++#include <GLES2/gl2ext.h>
++#define GL_SRC1_COLOR GL_SRC1_COLOR_EXT
++#define GL_ONE_MINUS_SRC1_COLOR GL_ONE_MINUS_SRC1_COLOR_EXT
++#define GL_DEPTH_CLAMP 0x864F
++#define glClearDepth glClearDepthf
++#else
 +#include "external/glad.h"
++#endif
 +
 +#include <algorithm>
 +#include <cmath>
 +#include <cstddef>
++#include <cstdlib>
 +#include <cstring>
 +#include <iostream>
++#include <string>
 +
 +namespace
 +{
@@ -4889,7 +4974,22 @@ index 0000000..2e52184
 +    constexpr size_t kRecentLists = 4u;
 +    constexpr GLint kTextureLevels = 4; // smaller levels would mix neighbouring images of a shared texture
 +
-+    const char *kVertexShader = R"(#version 330 core
++#if defined(PS2X_GLES)
++    constexpr const char *kVersion = "#version 300 es\n", *kPrecision = "precision highp float;\nprecision highp int;\nprecision highp sampler2D;\n";
++#else
++    constexpr const char *kVersion = "#version 330 core\n", *kPrecision = "";
++#endif
++
++    // How a draw reaches (A - B) * C + D: with a second colour from the shader as blend factor, or, where OpenGL ES
++    // allows it, in the shader itself, which then reads what the pixel holds.
++    enum class Blending
++    {
++        DualSource,
++        FetchExt, // GL_EXT_shader_framebuffer_fetch
++        FetchArm, // GL_ARM_shader_framebuffer_fetch
++    };
++
++    const char *kVertexShader = R"(
 +layout(location=0) in vec3 aPos;
 +layout(location=1) in vec3 aStq;
 +layout(location=2) in vec4 aColor;
@@ -4921,11 +5021,14 @@ index 0000000..2e52184
 +    // time of a frame at high resolutions.) Depth clamping, not clipping, keeps what lies beyond the largest depth; a
 +    // 16-bit buffer's largest value is kept here.
 +    float z = (uMaxZ < 16777215.0 ? min(aPos.z, uMaxZ) : aPos.z) * 16.0;
++#ifdef NO_DEPTH_CLAMP
++    z = clamp(z, 0.5, 16777214.0);
++#endif
 +    gl_Position = vec4((x + uView.x) / uView.y * 2.0 - 1.0, aPos.y / uView.z * 2.0 - 1.0, (z - 0.49) / 16777215.0 * 2.0 - 1.0, 1.0);
 +}
 +)";
 +
-+    const char *kFragmentShader = R"(#version 330 core
++    const char *kFragmentShader = R"(
 +in vec3 vStq;
 +in vec4 vColor;
 +in float vFog;
@@ -4942,8 +5045,19 @@ index 0000000..2e52184
 +uniform vec3 uFogColor;
 +uniform ivec3 uAlphaTest; // function, reference, 0 = draw what passes / 1 = draw what fails
 +uniform vec3 uBlend;      // the new colour is multiplied by x + y * C; z is C, -1 for source alpha, -2 for the target's alpha, -3 where the old colour counts 1 - C
++#if defined(FETCH_EXT)
++layout(location=0) inout vec4 oColor;
++#define HELD oColor
++#elif defined(FETCH_ARM)
++layout(location=0) out vec4 oColor;
++#define HELD gl_LastFragColorARM
++#else
 +layout(location=0, index=0) out vec4 oColor;
 +layout(location=0, index=1) out vec4 oFactor;
++#endif
++#ifdef HELD
++uniform ivec2 uOld; // the old colour is multiplied by x + y * C, 2 in x: no blending
++#endif
 +bool passes(float a)
 +{
 +    float r = float(uAlphaTest.y);
@@ -4987,6 +5101,14 @@ index 0000000..2e52184
 +        discard;
 +    if (uFogged != 0)
 +        c.rgb = mix(uFogColor, c.rgb, vFog);
++#ifdef HELD
++    vec4 held = HELD;
++    float C = uBlend.z < -1.5 ? held.a * 255.0 / 128.0 : uBlend.z < 0.0 ? c.a / 128.0 : uBlend.z;
++    vec3 rgb = c.rgb / 255.0;
++    if (uOld.x != 2)
++        rgb = clamp(rgb * (uBlend.x + uBlend.y * C) + held.rgb * (float(uOld.x) + float(uOld.y) * C), 0.0, 1.0);
++    oColor = vec4(rgb, c.a / 255.0);
++#else
 +    vec4 held = uBlend.z < -1.5 ? texelFetch(uTarget, ivec2(gl_FragCoord.xy), 0) : vec4(0.0);
 +    float C = uBlend.z < -1.5 ? held.a * 255.0 / 128.0 : uBlend.z < 0.0 ? c.a / 128.0 : uBlend.z;
 +    vec3 rgb = c.rgb / 255.0 * (uBlend.x + uBlend.y * C);
@@ -4996,10 +5118,11 @@ index 0000000..2e52184
 +        rgb += held.rgb * (1.0 - C);
 +    oColor = vec4(rgb, c.a / 255.0);
 +    oFactor = vec4(C);
++#endif
 +}
 +)";
 +
-+    const char *kPresentVertexShader = R"(#version 330 core
++    const char *kPresentVertexShader = R"(
 +uniform vec4 uSource;
 +out vec2 vUv;
 +void main()
@@ -5010,7 +5133,7 @@ index 0000000..2e52184
 +}
 +)";
 +
-+    const char *kPresentFragmentShader = R"(#version 330 core
++    const char *kPresentFragmentShader = R"(
 +in vec2 vUv;
 +uniform sampler2D uTexture;
 +uniform ivec2 uTaps;
@@ -5030,10 +5153,11 @@ index 0000000..2e52184
 +}
 +)";
 +
-+    GLuint compile(GLenum type, const char *source)
++    GLuint compile(GLenum type, const char *source, const std::string &options)
 +    {
 +        const GLuint shader = glCreateShader(type);
-+        glShaderSource(shader, 1, &source, nullptr);
++        const char *parts[] = {kVersion, options.c_str(), kPrecision, source};
++        glShaderSource(shader, 4, parts, nullptr);
 +        glCompileShader(shader);
 +        GLint ok = 0;
 +        glGetShaderiv(shader, GL_COMPILE_STATUS, &ok);
@@ -5046,11 +5170,11 @@ index 0000000..2e52184
 +        return shader;
 +    }
 +
-+    GLuint linkProgram(const char *vertex, const char *fragment)
++    GLuint linkProgram(const char *vertex, const char *fragment, const std::string &vertexOptions = {}, const std::string &fragmentOptions = {})
 +    {
 +        const GLuint program = glCreateProgram();
-+        const GLuint v = compile(GL_VERTEX_SHADER, vertex);
-+        const GLuint f = compile(GL_FRAGMENT_SHADER, fragment);
++        const GLuint v = compile(GL_VERTEX_SHADER, vertex, vertexOptions);
++        const GLuint f = compile(GL_FRAGMENT_SHADER, fragment, fragmentOptions);
 +        glAttachShader(program, v);
 +        glAttachShader(program, f);
 +        glLinkProgram(program);
@@ -5105,6 +5229,8 @@ index 0000000..2e52184
 +    std::unordered_map<uint32_t, GLuint> samplers;
 +    float maxAnisotropy = 1.0f;
 +    bool readsBlocks = false; // the card reads BC7
++    Blending blending = Blending::DualSource;
++    bool depthClamp = true;
 +    uint32_t samplerAnisotropy = 0;
 +    uint32_t scale = 0;
 +    float margin = -1.0f;
@@ -5119,7 +5245,7 @@ index 0000000..2e52184
 +
 +    struct
 +    {
-+        GLint view, textured, function, textureAlpha, texMap, wrap, region, fogged, fogColor, alphaTest, blend, maxZ;
++        GLint view, textured, function, textureAlpha, texMap, wrap, region, fogged, fogColor, alphaTest, blend, maxZ, old;
 +    } u{};
 +    struct
 +    {
@@ -5308,6 +5434,8 @@ index 0000000..2e52184
 +    if (!state.prim.abe)
 +    {
 +        glUniform3f(u.blend, 1.0f, 0.0f, 1.0f);
++        if (blending != Blending::DualSource)
++            glUniform2i(u.old, 2, 0);
 +        glDisable(GL_BLEND);
 +        return;
 +    }
@@ -5318,6 +5446,13 @@ index 0000000..2e52184
 +    const int targetC = (a == 1u ? 1 : 0) - (b == 1u ? 1 : 0);
 +    // C = destination alpha is not kept per pixel here; the buffers the game blends into hold no alpha.
 +    const float factorC = c == 0u ? -1.0f : c == 1u ? -2.0f : c == 2u ? static_cast<float>((alpha >> 32) & 0xFFu) / 128.0f : 1.0f;
++    if (blending != Blending::DualSource)
++    {
++        glUniform3f(u.blend, d == 0u ? 1.0f : 0.0f, static_cast<float>(sourceC), factorC);
++        glUniform2i(u.old, d == 1u ? 1 : 0, targetC);
++        glDisable(GL_BLEND);
++        return;
++    }
 +    float plain = d == 0u ? 1.0f : 0.0f;
 +    float withC = static_cast<float>(sourceC);
 +    GLenum equation = GL_FUNC_ADD;
@@ -5383,7 +5518,7 @@ index 0000000..2e52184
 +        texture = found->second;
 +    }
 +
-+    if (state.prim.abe && ((state.context.alpha >> 4) & 3u) == 1u) // the rain's drops on the windscreen, the heat over the road
++    if (blending == Blending::DualSource && state.prim.abe && ((state.context.alpha >> 4) & 3u) == 1u) // the rain's drops on the windscreen, the heat over the road
 +    {
 +        const GLuint held = CopyOf(target);
 +        glActiveTexture(GL_TEXTURE1);
@@ -5428,7 +5563,8 @@ index 0000000..2e52184
 +    SetBlend(state);
 +
 +    glEnable(GL_DEPTH_TEST);
-+    glEnable(GL_DEPTH_CLAMP);
++    if (depthClamp)
++        glEnable(GL_DEPTH_CLAMP);
 +    glDepthFunc(zFunction == 1u ? GL_ALWAYS : zFunction == 2u ? GL_GEQUAL : GL_GREATER);
 +
 +    const auto writes = [&](uint32_t shift) -> GLboolean { return ((ctx.frame.fbmsk >> shift) & 0xFFu) != 0xFFu ? GL_TRUE : GL_FALSE; };
@@ -5498,13 +5634,50 @@ index 0000000..2e52184
 +bool GSHdRenderer::Initialize()
 +{
 +    auto impl = std::make_unique<Impl>();
-+    impl->program = linkProgram(kVertexShader, kFragmentShader);
++    std::string vertexOptions, fragmentOptions;
++#if defined(PS2X_GLES)
++    const auto has = [](const char *wanted)
++    {
++        GLint count = 0;
++        glGetIntegerv(GL_NUM_EXTENSIONS, &count);
++        for (GLint i = 0; i < count; ++i)
++            if (const char *name = reinterpret_cast<const char *>(glGetStringi(GL_EXTENSIONS, static_cast<GLuint>(i))); name && std::strcmp(name, wanted) == 0)
++                return true;
++        return false;
++    };
++    const char *forced = std::getenv("PS2X_GLES_BLEND"); // dual, ext or arm, for tests
++    const auto choose = [&](const char *name, const char *extension) { return forced && *forced ? std::strcmp(forced, name) == 0 && has(extension) : has(extension); };
++    // in the shader first: it meets every formula of the GS, the two colours miss those whose factors go beyond 1
++    if (choose("ext", "GL_EXT_shader_framebuffer_fetch"))
++    {
++        impl->blending = Blending::FetchExt;
++        fragmentOptions = "#extension GL_EXT_shader_framebuffer_fetch : require\n#define FETCH_EXT\n";
++    }
++    else if (choose("arm", "GL_ARM_shader_framebuffer_fetch"))
++    {
++        impl->blending = Blending::FetchArm;
++        fragmentOptions = "#extension GL_ARM_shader_framebuffer_fetch : require\n#define FETCH_ARM\n";
++    }
++    else if (choose("dual", "GL_EXT_blend_func_extended"))
++        fragmentOptions = "#extension GL_EXT_blend_func_extended : require\n";
++    else
++    {
++        std::cerr << "[HD] this OpenGL ES driver can neither blend with two colours nor read the pixel it draws to" << std::endl;
++        return false;
++    }
++    impl->depthClamp = has("GL_EXT_depth_clamp") && !std::getenv("PS2X_GLES_NO_CLAMP");
++    if (!impl->depthClamp)
++        vertexOptions = "#define NO_DEPTH_CLAMP\n";
++    std::cout << "[HD] " << glGetString(GL_RENDERER) << ", " << glGetString(GL_VERSION) << ", blending "
++              << (impl->blending == Blending::DualSource ? "with two colours" : "in the shader") << (impl->depthClamp ? "" : ", no depth clamp") << std::endl;
++#endif
++    impl->program = linkProgram(kVertexShader, kFragmentShader, vertexOptions, fragmentOptions);
 +    impl->presentProgram = linkProgram(kPresentVertexShader, kPresentFragmentShader);
 +    if (!impl->program || !impl->presentProgram)
 +        return false;
 +    const auto at = [&](const char *name) { return glGetUniformLocation(impl->program, name); };
 +    impl->u = {at("uView"), at("uTextured"), at("uFunction"), at("uTextureAlpha"), at("uTexMap"), at("uWrap"), at("uRegion"),
-+               at("uFogged"), at("uFogColor"), at("uAlphaTest"), at("uBlend"), at("uMaxZ")};
++               at("uFogged"), at("uFogColor"), at("uAlphaTest"), at("uBlend"), at("uMaxZ"), at("uOld")};
 +    impl->p = {glGetUniformLocation(impl->presentProgram, "uSource"), glGetUniformLocation(impl->presentProgram, "uTaps")};
 +    glUseProgram(impl->program);
 +    glUniform1i(at("uTarget"), 1);
@@ -5624,7 +5797,8 @@ index 0000000..2e52184
 +    glUseProgram(0);
 +    Impl::WholeTarget();
 +    glDisable(GL_DEPTH_TEST);
-+    glDisable(GL_DEPTH_CLAMP);
++    if (gl.depthClamp)
++        glDisable(GL_DEPTH_CLAMP);
 +    glEnable(GL_BLEND);
 +    glBlendEquation(GL_FUNC_ADD);
 +    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
@@ -11234,10 +11408,10 @@ index f19e281..3d89cfa 100644
  void VU1Interpreter::run(uint8_t *vuCode, uint32_t codeSize,
 diff --git a/ps2xRuntime/src/lib/vu/ps2_vu1_fast.cpp b/ps2xRuntime/src/lib/vu/ps2_vu1_fast.cpp
 new file mode 100644
-index 0000000..fde5e00
+index 0000000..58ee8dc
 --- /dev/null
 +++ b/ps2xRuntime/src/lib/vu/ps2_vu1_fast.cpp
-@@ -0,0 +1,1167 @@
+@@ -0,0 +1,1171 @@
 +// Fast execution path for VU1 microprograms: predecoded pairs, SIMD arithmetic and a lane-accurate
 +// scoreboard. It issues every pair on the same cycle as the reference interpreter (ps2_vu1_core.cpp),
 +// so Q, P, MAC, status and clip flags become visible at the same time. Differences by design:
@@ -11257,7 +11431,11 @@ index 0000000..fde5e00
 +#include <cstdio>
 +#include <cstdlib>
 +#include <cstring>
++#if defined(USE_SSE2NEON)
++#include "sse2neon.h"
++#else
 +#include <immintrin.h>
++#endif
 +#include <limits>
 +
 +#if defined(__clang__)
@@ -12421,10 +12599,10 @@ index 6974254..cf6f580 100644
  {
      int32_t vuFloatToInt(float value, float scale)
 diff --git a/ps2xRuntime/src/main.cpp b/ps2xRuntime/src/main.cpp
-index 563bcbd..c7e2cd4 100644
+index 563bcbd..411fa77 100644
 --- a/ps2xRuntime/src/main.cpp
 +++ b/ps2xRuntime/src/main.cpp
-@@ -164,8 +164,40 @@ namespace
+@@ -164,10 +164,43 @@ namespace
      }
  }
  
@@ -12463,8 +12641,12 @@ index 563bcbd..c7e2cd4 100644
 +    }
 +#endif
  #if defined(__ANDROID__)
-     redirectStdioToLogcat();
+-    redirectStdioToLogcat();
++    if (!td3LinuxStart) // (the game writes run.log instead: android/native/start.cpp)
++        redirectStdioToLogcat();
  #endif
+     setupTerminateLogger();
+ 
 diff --git a/ps2xTest/src/code_generator_tests.cpp b/ps2xTest/src/code_generator_tests.cpp
 index b2daaee..ff3d53c 100644
 --- a/ps2xTest/src/code_generator_tests.cpp

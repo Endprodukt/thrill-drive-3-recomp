@@ -17,6 +17,8 @@ Ruckler suchen: Bleibt das Bild stehen, zuerst die PS2-Takte prüfen (`TD3_THREA
 
 Linux (26.12.2026, [LINUX.md](LINUX.md)): Programm, Launcher, Ersteinrichtung und Paket sind fertig, geprüft nur in WSL. Offen: Probe auf dem Steam Deck. Veröffentlicht ist v0.1.2; neue Releases nur auf Zuruf des Nutzers. Eintrag bei RecompLauncher: siehe STATUS.
 
+Android (30.12.2026, [ANDROID.md](ANDROID.md)): die App ist angelegt und mit Platzhaltern statt des Spielcodes gebaut und im Emulator gestartet. Als Nächstes: am PC mit dem echten Code bauen (`tools/build_android.ps1`) und auf einem Handy ausprobieren (Tempo, Bild, Touch).
+
 Verkehr (26.12.2026, `src/td3_traffic.cpp`, STATUS): erscheint bis 700 m voraus (`kAppear`); offen ist das Urteil des Nutzers auf Autobahnen.
 
 Menü im Spiel (25.12.2026, STATUS): offen ist die Probe mit echtem Pad (Home, Bildschirmtastatur), einfachem Joystick und die Menütöne nach Gehör.
@@ -75,5 +77,5 @@ Vom Nutzer am Lenkrad zu bestätigen (Stand 25.12.2026 abends): Unfallschlag lin
 - Fork-Issues zu diesem Spiel: #2 (Boot-Hang), #3 (Analogeingaben)
 
 ## Regeln
-Git (lokal, ohne Remote): `.gitignore` lässt nur `src`, `launcher`, `tools` (ohne `tools/ext`), `patches`, `docs`, `release_files`, `third_party` und `start.ps1` zu. PS2Recomp ist ein eigenes Repository unter `tools/ext/PS2Recomp`; seine Änderungen vor jedem Commit mit `sh tools/save_patch.sh` in den Patch übernehmen.
+Git (lokal, ohne Remote): `.gitignore` lässt nur `src`, `launcher`, `android`, `tools` (ohne `tools/ext`), `patches`, `docs`, `release_files`, `third_party` und `start.ps1` zu. PS2Recomp ist ein eigenes Repository unter `tools/ext/PS2Recomp`; seine Änderungen vor jedem Commit mit `sh tools/save_patch.sh` in den Patch übernehmen.
 ROMs, BIOS, Schlüssel, RAM-Dumps und generierter C++-Code gehören nicht in ein öffentliches Repo.

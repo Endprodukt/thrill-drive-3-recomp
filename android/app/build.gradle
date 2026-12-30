@@ -1,0 +1,71 @@
+plugins { id 'com.android.application' }
+
+// -Ptd3Ps2=<PS2Recomp>  -Ptd3Sdl=<SDL3-Quelltext>  -Ptd3Iop=<iop_blocks.cpp>  -Ptd3Abis=arm64-v8a,x86_64  -Ptd3Deps=<Ordner>
+// (docs/ANDROID.md; tools/android/build.sh und tools/build_android.ps1 setzen sie)
+def root = rootDir.parentFile
+def at = { name, fallback -> (project.findProperty(name) ?: new File(root, fallback).path).toString().replace('\\', '/') }
+def ps2 = at('td3Ps2', 'tools/ext/PS2Recomp')
+def sdl = at('td3Sdl', 'tools/ext/SDL3')
+def iop = at('td3Iop', 'work/elf/iop_cpp/iop_blocks.cpp')
+def abis = (project.findProperty('td3Abis') ?: 'arm64-v8a').toString().split(',')
+def signing = System.getenv('TD3_KEYSTORE')
+
+android {
+    namespace 'io.github.endprodukt.thrilldrive3'
+    compileSdk 34
+    ndkVersion '28.2.13676358'
+
+    defaultConfig {
+        applicationId 'io.github.endprodukt.thrilldrive3'
+        minSdk 28
+        targetSdk 34
+        versionCode 1
+        versionName '0.1.0'
+        ndk { abiFilters(*abis) }
+        externalNativeBuild {
+            cmake {
+                targets 'ps2EntryRunner'
+                arguments '-DANDROID_STL=c++_static',
+                        '-DANDROID_CPP_FEATURES=rtti exceptions',
+                        '-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON',
+                        '-DPS2X_ENABLE_SCCACHE=OFF',
+                        '-DPS2X_ENABLE_LTO=OFF',
+                        '-DPS2X_ENABLE_AGRESSIVE_LOGS=OFF',
+                        "-DPS2X_IOP_BLOCKS=${iop}",
+                        "-DTD3_ANDROID_DIR=${root.path.replace('\\', '/')}/android",
+                        "-DTD3_SDL_DIR=${sdl}",
+                        "-DTD3_RL_ACH_DIR=${root.path.replace('\\', '/')}/third_party/recompachievements"
+                if (project.hasProperty('td3Deps')) arguments "-DFETCHCONTENT_BASE_DIR=${project.property('td3Deps').toString().replace('\\', '/')}"
+            }
+        }
+    }
+    externalNativeBuild { cmake { path new File(ps2, 'CMakeLists.txt'); version '3.22.1' } }
+
+    sourceSets.main {
+        java.srcDirs += "${sdl}/android-project/app/src/main/java"
+        assets.srcDirs += "${root.path}/third_party/fonts"
+    }
+    compileOptions { sourceCompatibility JavaVersion.VERSION_11; targetCompatibility JavaVersion.VERSION_11 }
+
+    // Ohne eigenen Schlüssel (TD3_KEYSTORE, TD3_KEYSTORE_PASSWORD, TD3_KEY_ALIAS) gilt der Testschlüssel des SDK.
+    signingConfigs {
+        own {
+            if (signing) {
+                storeFile file(signing)
+                storePassword System.getenv('TD3_KEYSTORE_PASSWORD')
+                keyAlias System.getenv('TD3_KEY_ALIAS')
+                keyPassword System.getenv('TD3_KEYSTORE_PASSWORD')
+            }
+        }
+    }
+    buildTypes {
+        // der Rechenkern braucht die Optimierung auch im Testbau
+        debug { externalNativeBuild { cmake { arguments '-DCMAKE_BUILD_TYPE=Release' } } }
+        release {
+            minifyEnabled false
+            signingConfig signing ? signingConfigs.own : signingConfigs.debug
+            externalNativeBuild { cmake { arguments '-DCMAKE_BUILD_TYPE=Release' } }
+        }
+    }
+    lint { abortOnError false; checkReleaseBuilds false }
+}

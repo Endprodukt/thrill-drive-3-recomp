@@ -13,6 +13,9 @@
 
 #include "ps2_runtime.h"
 #include "runtime/ps2_host_video.h"
+#ifdef __ANDROID__
+#include "touch.h"
+#endif
 
 #include "imgui.h"
 #include "raylib.h"
@@ -54,7 +57,15 @@ namespace
 
         void Configure(PS2HostVideo &video) override
         {
+#ifdef __ANDROID__ // Vorgaben fürs Handy; eine vorhandene Datei (auch eine vom PC) geht vor, nur Vulkan gibt es hier nicht
+            m_settings.applyPreset(td3::Settings::NativeHigh);
+            m_settings.internalScale = 2, m_settings.anisotropy = 4;
+#endif
             m_settings.load(m_menu.iniPath);
+#ifdef __ANDROID__
+            m_settings.vulkan = false;
+            m_settings.roomsNotice = false; // den Launcher, in dem man beitritt, gibt es hier nicht
+#endif
             m_settings.apply(video);
             td3::setSunGlare(m_settings.sunGlare);
             td3::trafficConfigure(m_settings.earlyTraffic);
@@ -81,6 +92,9 @@ namespace
 
         bool Draw(PS2Runtime &runtime, PS2HostVideo &video) override
         {
+#ifdef __ANDROID__
+            td3TouchFrame(runtime, m_open, m_loading);
+#endif
             const bool open = drawFrame(runtime, video);
             if (!open) // im angehaltenen Bild bleibt das Tempo, wie es war
             {
@@ -617,6 +631,8 @@ namespace
         {
 #ifdef _WIN32
             const auto font = [](const char *name) { return std::string("C:/Windows/Fonts/") + name; };
+#elif defined(__ANDROID__) // (android/native/start.cpp)
+            const auto font = [](const char *name) { return std::string(std::getenv("TD3_HOME")) + "/fonts/" + name; };
 #else // eigene Schriften neben dem Programm (third_party/fonts)
             const auto font = [](const char *name) { return std::string(GetApplicationDirectory()) + "fonts/" + name; };
 #endif
