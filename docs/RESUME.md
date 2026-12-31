@@ -51,7 +51,7 @@ Vom Nutzer am Lenkrad zu bestätigen (Stand 25.12.2026 abends): Unfallschlag lin
 |---|---|
 | `PS2X_PERF_LOG=1` | Bildrate und Tonaussetzer alle 5 s (`guest_vps` soll 60 sein) |
 | `PS2X_GS_STATS=1` | Auslastung des Grafik-Threads |
-| `PS2X_GS_GAPS=1` | je einmal ins Log (`[gs:gap]`), was das Spiel verlangt und die HD-Renderer auslassen: Textur aus dem Speicher eines gezeichneten Bilds oder aus dem Tiefenpuffer, Kopie oder Rücklesen eines Bilds, Alphatest des Ziels, PABE, Teilmasken |
+| `PS2X_GS_GAPS=1` | je einmal ins Log (`[gs:gap]`), was das Spiel verlangt und die HD-Renderer auslassen: Textur aus dem Speicher eines gezeichneten Bilds oder aus dem Tiefenpuffer, Kopie oder Rücklesen eines Bilds, Alphatest des Ziels, PABE, Teilmasken; Zeilen mit `done:` können sie inzwischen |
 | `PS2X_AUDIO_CAPTURE=<datei.wav>` | Ton aufzeichnen |
 | `PS2X_VU_CHECK=1` | schneller VU1-Kern gegen das genaue Modell |
 | `PS2X_VU_FAST=0`, `PS2X_VIF1_ASYNC=0`, `PS2X_GS_ASYNC=0`, `PS2X_IOP_FASTBATCH=0` | Beschleunigungen abschalten (Fehlersuche) |

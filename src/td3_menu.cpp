@@ -810,7 +810,7 @@ namespace td3
         // Titel: die Seite (mit dem Weg zurück für die Maus) oder was das Menü ist
         bool back = false;
         {
-            std::string title = p.inPage ? kPageNames[page] : p.leaving ? "Exit the game?" : "Paused";
+            std::string title = p.inPage ? kPageNames[page] : p.leaving ? (p.again ? "Restart the game?" : "Exit the game?") : "Paused";
             for (char &c : title)
                 c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
             ImFont *const font = console::head ? console::head : ImGui::GetFont();
@@ -845,8 +845,10 @@ namespace td3
                     cursorHere();
                 if (console::entry("No, go on", false))
                     p.focusNext = 1;
-                if (console::entry("Yes, exit", false))
-                    quit = true;
+                if (console::entry(p.again ? "Yes, restart" : "Yes, exit", false))
+                    (p.again ? restart : quit) = true;
+                if (p.again)
+                    console::help = "The game starts from the beginning, as after switching the machine on. The race that is running is lost; settings and records stay.";
             }
             else
             {
@@ -861,8 +863,12 @@ namespace td3
                     if (console::entry(kPageNames[i], true))
                         page = static_cast<Page>(i), p.focusNext = 2, status.clear();
                 }
+#ifndef __ANDROID__ // (dort lässt sich ein Programm nicht so einfach ablösen)
+                if (console::entry("Restart game", false))
+                    p.leaving = p.again = true, p.focusNext = 3;
+#endif
                 if (console::entry("Exit game", false))
-                    p.leaving = true, p.focusNext = 3;
+                    p.leaving = true, p.again = false, p.focusNext = 3;
                 if (focus == 1)
                     p.fresh = false;
             }

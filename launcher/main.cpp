@@ -6,6 +6,7 @@
 #include "room_page.h"
 #include "td3_link.h"
 #include "td3_menu.h"
+#include "td3_restart.h"
 
 #include "imgui.h"
 #include "imgui_impl_opengl3.h"
@@ -41,6 +42,7 @@
 #include <filesystem>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #ifdef _WIN32
@@ -131,6 +133,8 @@ namespace
         fs::create_directories(data / "save", ec);
         fs::rename(folder / "run.log", folder / "run.previous.log", ec); // das Log vom letzten Mal bleibt einmal liegen
 #ifdef _WIN32
+        // (das Spiel erfährt, dass hier jemand auf sein Ende wartet und es für einen Neustart wieder startet)
+        SetEnvironmentVariableW(L"TD3_WAITED", launcher::roomHoldsLine() ? L"1" : nullptr);
         // Ohne Konsolenfenster; die Ausgaben stehen in elf/run.log.
         SECURITY_ATTRIBUTES inherit{sizeof(inherit), nullptr, TRUE};
         const HANDLE log = CreateFileW((folder / "run.log").c_str(), GENERIC_WRITE, FILE_SHARE_READ, &inherit, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
@@ -664,10 +668,15 @@ int main()
 #endif
     // Das Spiel eines öffentlichen Raums läuft über die Leitung dieses Programms: unsichtbar bleiben, bis es endet
 #ifdef _WIN32
-    if (g_game)
+    while (g_game)
     {
-        WaitForSingleObject(g_game, INFINITE);
-        CloseHandle(g_game);
+        const HANDLE ended = std::exchange(g_game, nullptr);
+        DWORD code = 0;
+        WaitForSingleObject(ended, INFINITE);
+        GetExitCodeProcess(ended, &code);
+        CloseHandle(ended);
+        if (code == static_cast<DWORD>(td3::kRestartCode)) // "Restart game" im Menü des Spiels
+            startGame(data, game);
     }
 #else
     launcher::waitForGame();

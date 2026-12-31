@@ -2096,10 +2096,10 @@ index f7274a9..7daac6d 100644
  };
 diff --git a/ps2xRuntime/include/runtime/gs/gs_hd.h b/ps2xRuntime/include/runtime/gs/gs_hd.h
 new file mode 100644
-index 0000000..6370a0f
+index 0000000..3d691a6
 --- /dev/null
 +++ b/ps2xRuntime/include/runtime/gs/gs_hd.h
-@@ -0,0 +1,335 @@
+@@ -0,0 +1,364 @@
 +#pragma once
 +
 +// High resolution rendering of the GS command stream. The recorder runs where the CPU backend would
@@ -2240,6 +2240,8 @@ index 0000000..6370a0f
 +    GSDrawState state{};
 +    bool samplesTarget = false;
 +    GSHdTargetKey source{};
++    uint32_t sourceX = 0, sourceY = 0; // where in the source the texture begins, in original pixels
++    bool copy = false;                 // not a primitive but a copy within local memory
 +    // Draw, UploadTexture, DeleteTexture
 +    uint64_t texture = 0;
 +    // UploadTexture, RefreshTarget: RGBA8 pixels; y is the first refreshed line
@@ -2247,6 +2249,17 @@ index 0000000..6370a0f
 +    std::vector<uint32_t> pixels;
 +    std::vector<GSHdLitArea> lit; // UploadTexture
 +    GSHdBlocks blocks;            // UploadTexture: drawn in place of the pixels by a card that reads BC7
++};
++
++// What the console's video output does with the shown buffer: a share of it lies over a second buffer or a plain colour.
++struct GSHdOutput
++{
++    bool blended = false;
++    float share = 1.0f;     // of the shown buffer; below 0: each pixel's own alpha says it
++    bool second = false;    // a second buffer lies behind, otherwise the colour
++    GSHdTargetKey behind{};
++    uint32_t x = 0, y = 0, width = 0, height = 0; // of the second buffer
++    float colour[3]{};
 +};
 +
 +struct GSHdFrame
@@ -2258,6 +2271,7 @@ index 0000000..6370a0f
 +    bool wide = false; // shows a 3D scene; anything else is a 4:3 picture
 +    bool insideCar = false; // the camera sits in the player's car
 +    uint32_t displayX = 0, displayY = 0, displayWidth = 0, displayHeight = 0;
++    GSHdOutput output{};
 +};
 +
 +// Lets the host export every texture the recorder uploads and put another picture in its place (texture packs).
@@ -2307,6 +2321,8 @@ index 0000000..6370a0f
 +    void MemoryWritten(uint32_t psm, uint32_t bp, uint32_t bw, uint32_t x, uint32_t y, uint32_t width, uint32_t height);
 +    // Local memory is about to be read by a transfer; pictures drawn by the graphics card are not in it.
 +    void MemoryRead(uint32_t psm, uint32_t bp, uint32_t bw, bool toHost);
++    // A rectangle was copied within local memory; takes the place of MemoryWritten.
++    void MemoryCopied(const GSTransferCommand &copy);
 +    void EndFrame(const GSPresentationRequest &display);
 +    // The game reads the depth around the sun to see how much of it is hidden, but nothing is drawn into local memory.
 +    // From the first question on, a coarse grid keeps where the scene has something standing in it.
@@ -2324,6 +2340,15 @@ index 0000000..6370a0f
 +        bool wide = false;    // the picture in it shows a 3D scene
 +        bool refresh = false; // lines refreshY0..refreshY1 were uploaded since it was last drawn to
 +        uint32_t refreshY0 = 0, refreshY1 = 0;
++        uint32_t psm = 0;       // the format it was last drawn in
++        uint32_t bottom = 0;    // the line below the last one drawn since it became valid
++        uint64_t drawn = 0;     // counts up; the larger, the later
++    };
++    // A texture that is, or lies in, a drawn picture.
++    struct Source
++    {
++        Target *target = nullptr;
++        uint32_t x = 0, y = 0;
 +    };
 +    struct TextureLayout
 +    {
@@ -2340,12 +2365,15 @@ index 0000000..6370a0f
 +    };
 +
 +    Target &FindTarget(const GSHdTargetKey &key);
-+    Target *FindSource(const GSDrawState &state);
++    Source FindSource(uint32_t psm, uint32_t bp, uint32_t bw);
++    void StayWide(const GSHdOp &op, uint32_t firstNew);
++    bool SeesItself(const GSHdOp &op, uint32_t firstNew) const;
 +    void FlushRefresh(Target &target);
 +    uint64_t BlockHash(uint32_t block);
 +    uint64_t Texture(const GSDrawState &state, uint64_t clutGeneration, const PaletteFn &palette);
 +    void EmitVertices(const GSPrimitiveBatch &batch, Target &target);
 +    void CloseHud();
++    void Output(const GSPresentationRequest &display, bool onlySecond);
 +    void WidenOwnCar();
 +    void MeasureBonnet(size_t begin, size_t end);
 +    void CoverSight(const GSDrawState &state, uint32_t firstVertex, uint64_t texture);
@@ -2362,6 +2390,7 @@ index 0000000..6370a0f
 +    std::unordered_set<uint64_t> m_gapsNoted;
 +    std::unordered_set<uint32_t> m_depthBases; // only kept while gaps are noted
 +    std::deque<Target> m_targets; // references stay valid while it grows
++    uint64_t m_drawn = 0;
 +
 +    // The last draw, which further primitives with the same state join.
 +    GSDrawState m_lastState{};
@@ -2683,10 +2712,10 @@ index b27b099..3e0cdef 100644
  
 diff --git a/ps2xRuntime/include/runtime/ps2_host_video.h b/ps2xRuntime/include/runtime/ps2_host_video.h
 new file mode 100644
-index 0000000..01ca3ae
+index 0000000..95dd682
 --- /dev/null
 +++ b/ps2xRuntime/include/runtime/ps2_host_video.h
-@@ -0,0 +1,85 @@
+@@ -0,0 +1,87 @@
 +#pragma once
 +
 +// How the host shows the game: window, monitor and renderer, and the hook a game module uses to supply these
@@ -2739,6 +2768,8 @@ index 0000000..01ca3ae
 +    virtual bool Draw(PS2Runtime &runtime, PS2HostVideo &video) = 0;
 +    // The window is about to close; called once, while it still exists.
 +    virtual void Shutdown() {}
++    // Everything is closed and the program is about to end.
++    virtual void Ended() {}
 +};
 +
 +// The game module's hook; null without one.
@@ -3497,7 +3528,7 @@ index 5e9a446..8ef29f8 100644
      void SifCheckStatRpc(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime);
      void SifSetRpcQueue(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime);
 diff --git a/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp b/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp
-index 010bda4..fc00989 100644
+index 010bda4..73e5097 100644
 --- a/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp
 +++ b/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp
 @@ -1,5 +1,7 @@
@@ -3909,17 +3940,16 @@ index 010bda4..fc00989 100644
      for (uint32_t pixel = 0; pixel < total; ++pixel)
      {
          uint32_t x = pixel % rrw;
-@@ -3955,6 +4096,9 @@ void GSCpuBackend::PerformLocalToLocalTransfer()
+@@ -3955,6 +4096,8 @@ void GSCpuBackend::PerformLocalToLocalTransfer()
                            value);
      }
  
 +    if (m_hdRecorder)
-+        m_hdRecorder->MemoryWritten(m_transfer.bitbltbuf.dpsm, m_transfer.bitbltbuf.dbp, m_transfer.bitbltbuf.dbw,
-+                                    m_transfer.trxpos.dsax, m_transfer.trxpos.dsay, rrw, rrh);
++        m_hdRecorder->MemoryCopied(m_transfer);
      m_transferState.copiedPixels = total;
      m_transferState.direction = 3u;
  }
-@@ -3973,16 +4117,22 @@ void GSCpuBackend::PerformLocalToHostTransfer()
+@@ -3973,16 +4116,22 @@ void GSCpuBackend::PerformLocalToHostTransfer()
      const uint32_t bpp = static_cast<uint32_t>(GSMem::BitsPerPixel(static_cast<GSMem::PixelStorageMode>(spsm)));
      const uint32_t total = rrw * rrh;
      m_localToHostBuffer.reserve((static_cast<size_t>(total) * bpp + 7u) / 8u);
@@ -3947,7 +3977,7 @@ index 010bda4..fc00989 100644
          switch (bpp)
          {
          case 32:
-@@ -4094,6 +4244,8 @@ bool GSCpuBackend::ClearFramebufferNow(const GSContext &context, uint32_t rgba)
+@@ -4094,6 +4243,8 @@ bool GSCpuBackend::ClearFramebufferNow(const GSContext &context, uint32_t rgba)
                  write(m_vram, fbp, fbw, x, y, sixteen ? (pixel & 0xFFFFu) : pixel);
              }
      };
@@ -3956,12 +3986,90 @@ index 010bda4..fc00989 100644
      const uint64_t pixels = static_cast<uint64_t>(y1 - y0 + 1u) * static_cast<uint64_t>(x1 - x0 + 1u);
      if (pixels < kMinParallelPixels || RasterParticipants() <= 1u)
      {
+@@ -4347,6 +4498,14 @@ PresentationFrame GSCpuBackend::PresentFromLocalMemory(const GSPresentationReque
+     GSFrameReg selected = displayFrame;
+     if (!copySource(displayFrame, origin, result.width, result.height, true, false, selected, result.pixels, result.usedPreferred))
+         return {};
++    if (valid1 && pmode.mmod && pmode.alp != 0xFFu) // faded by one number towards the background colour
++        for (uint32_t y = 0; y < result.height; ++y)
++            for (uint32_t x = 0; x < result.width; ++x)
++                for (uint32_t i = 0; i < 3u; ++i)
++                {
++                    uint8_t &channel = result.pixels[(y * kHostFrameWidth + x) * 4u + i];
++                    channel = blendPresentationChannel(channel, static_cast<uint8_t>(request.bgcolor >> (8u * i)), pmode.alp);
++                }
+     normalizePresentationAlpha(result.pixels, result.width, result.height);
+     result.displayFbp = displayFrame.fbp;
+     result.sourceFbp = selected.fbp;
+diff --git a/ps2xRuntime/src/lib/gs/gs_hd_draw.h b/ps2xRuntime/src/lib/gs/gs_hd_draw.h
+new file mode 100644
+index 0000000..6e962a2
+--- /dev/null
++++ b/ps2xRuntime/src/lib/gs/gs_hd_draw.h
+@@ -0,0 +1,57 @@
++#pragma once
++
++// What both HD renderers tell their shaders about a draw, beyond what the graphics card does by itself.
++
++#include "runtime/gs/gs_hd.h"
++
++struct GSHdDrawBits
++{
++    // What the shader needs the target's old pixel for.
++    bool alphaTest = false; // only pixels whose old alpha has the wanted highest bit are drawn
++    bool blends = false;    // the whole blend happens in the shader, because the card's cannot do it
++    bool HoldsTarget() const { return alphaTest || blends; }
++
++    float newWithC = 0.0f; // the new colour's sign beside C, for a blend in the shader
++    int32_t function = 0; // bits 0-1: the texture function; 8-15, 16-23: the alpha of texels without one of their own
++    int32_t flags = 0;    // see gs_draw.frag
++    int32_t kept = 0;     // the colour bits that stay as they were, red lowest
++};
++
++// Leaves out what needs the target's old pixel; the card's own blending comes close enough for something small.
++inline void Simplify(GSHdDrawBits &bits)
++{
++    bits.alphaTest = bits.blends = false;
++    bits.flags &= ~(2 | 4 | 16);
++}
++
++inline GSHdDrawBits GSHdBitsOf(const GSHdOp &op)
++{
++    GSHdDrawBits bits;
++    const GSDrawState &state = op.state;
++    const GSContext &ctx = state.context;
++    const uint32_t alpha = static_cast<uint32_t>(ctx.alpha & 0xFFu);
++    const uint32_t a = alpha & 3u, b = (alpha >> 2) & 3u, d = (alpha >> 6) & 3u;
++    const int targetC = (a == 1u ? 1 : 0) - (b == 1u ? 1 : 0);
++
++    bits.newWithC = static_cast<float>((a == 0u ? 1 : 0) - (b == 0u ? 1 : 0));
++    bits.alphaTest = (ctx.test & 0x4000u) != 0u && ctx.frame.psm != GS_PSM_CT24;
++    uint32_t kept = 0u;
++    for (uint32_t shift = 0; shift < 32u; shift += 8u)
++        if (const uint32_t part = (ctx.frame.fbmsk >> shift) & 0xFFu; part != 0xFFu) // a whole colour is left to the card
++            kept |= part << shift;
++    // The card multiplies the old colour by at most 1, not by 1 + C as some flashes do, and never pixel by pixel.
++    bits.blends = kept != 0u || (state.prim.abe && (state.pabe || (d == 1u && targetC > 0)));
++
++    bits.function = ctx.tex0.tfx & 3;
++    int32_t texels = 0;
++    if (op.samplesTarget && !op.copy)
++        texels = ctx.tex0.psm == GS_PSM_CT24 ? 1 : ctx.tex0.psm == GS_PSM_CT16 || ctx.tex0.psm == GS_PSM_CT16S ? 2 : 0;
++    if (texels != 0)
++        bits.function |= static_cast<int32_t>(state.texa.ta0) << 8 | static_cast<int32_t>(state.texa.ta1) << 16;
++    bits.flags = (ctx.tex0.tcc ? 1 : 0) | (bits.alphaTest ? ((ctx.test & 0x8000u) != 0u ? 4 : 2) : 0) |
++                 ((ctx.fba & 1u) != 0u && ctx.frame.psm != GS_PSM_CT24 ? 8 : 0) | (bits.blends ? 16 : 0) |
++                 (state.pabe && state.prim.abe ? 32 : 0) | texels << 6 | (texels != 0 && state.texa.aem ? 256 : 0) |
++                 (state.prim.abe ? 512 | (d == 1u ? 1024 : 0) | (targetC + 1) << 11 : 0) | static_cast<int32_t>((kept >> 24) << 16);
++    bits.kept = static_cast<int32_t>(kept & 0xFFFFFFu);
++    return bits;
++}
 diff --git a/ps2xRuntime/src/lib/gs/gs_hd_recorder.cpp b/ps2xRuntime/src/lib/gs/gs_hd_recorder.cpp
 new file mode 100644
-index 0000000..0c91545
+index 0000000..2fc52bc
 --- /dev/null
 +++ b/ps2xRuntime/src/lib/gs/gs_hd_recorder.cpp
-@@ -0,0 +1,971 @@
+@@ -0,0 +1,1186 @@
 +#include "runtime/gs/gs_hd.h"
 +#include "runtime/gs/gs_texel.h"
 +#include "runtime/gs/gs_texture_page_cache.h"
@@ -4048,6 +4156,17 @@ index 0000000..0c91545
 +    bool isColor32(uint32_t psm)
 +    {
 +        return psm == GS_PSM_CT32 || psm == GS_PSM_CT24;
++    }
++
++    bool isColor16(uint32_t psm)
++    {
++        return psm == GS_PSM_CT16 || psm == GS_PSM_CT16S;
++    }
++
++    // Lines in one page of a picture.
++    uint32_t pageHeight(uint32_t psm)
++    {
++        return isColor16(psm) ? 64u : 32u;
 +    }
 +
 +    struct BlockSize
@@ -4193,15 +4312,60 @@ index 0000000..0c91545
 +    return target;
 +}
 +
-+GSHdRecorder::Target *GSHdRecorder::FindSource(const GSDrawState &state)
++GSHdRecorder::Source GSHdRecorder::FindSource(uint32_t psm, uint32_t bp, uint32_t bw)
 +{
-+    const GSTex0Reg &tex = state.context.tex0;
-+    if (!isColor32(tex.psm))
-+        return nullptr;
++    if (!isColor32(psm) && !isColor16(psm))
++        return {};
++    const auto readable = [&](const Target &target)
++    { return target.valid && target.key.fbw == bw && (isColor32(psm) ? isColor32(target.psm) : psm == target.psm); };
 +    for (Target &target : m_targets)
-+        if (target.valid && target.key.fbp * 32u == tex.tbp0 && target.key.fbw == tex.tbw)
-+            return &target;
-+    return nullptr;
++        if (readable(target) && target.key.fbp * 32u == bp)
++            return {&target};
++    // A texture may also begin at any page within a picture. Buffers lie close together, so only what was drawn counts.
++    Source found;
++    for (Target &target : m_targets)
++    {
++        const uint32_t first = target.key.fbp * 32u;
++        if (!readable(target) || bp < first || (bp - first) % 32u != 0u || (found.target && found.target->drawn > target.drawn))
++            continue;
++        const uint32_t page = (bp - first) / 32u, y = page / bw * pageHeight(psm);
++        if (y < target.bottom)
++            found = {&target, page % bw * 64u, y};
++    }
++    return found;
++}
++
++// A copy of a picture as wide as the screen is as wide, also when the game draws nothing else, as after a crash.
++void GSHdRecorder::StayWide(const GSHdOp &op, uint32_t firstNew)
++{
++    if (!op.samplesTarget || op.source == op.target)
++        return;
++    Target &target = FindTarget(op.target);
++    const bool wide = FindTarget(op.source).wide;
++    if (static_cast<float>(op.target.fbw * 64u) < kPictureWidth)
++        target.wide = wide;
++    else if (wide && firstNew < m_frame->vertices.size() && m_frame->vertices[firstNew].anchor == GSHdVertex::Stretch)
++        target.wide = true;
++}
++
++// Whether the vertices from firstNew on lie over what this draw, which reads its own target, has already drawn. The
++// triangles of a rectangle or a grid only touch.
++bool GSHdRecorder::SeesItself(const GSHdOp &op, uint32_t firstNew) const
++{
++    const std::vector<GSHdVertex> &all = m_frame->vertices;
++    for (size_t i = firstNew; i + 3u <= all.size(); i += 3u)
++    {
++        const float x = (all[i].x + all[i + 1u].x + all[i + 2u].x) / 3.0f, y = (all[i].y + all[i + 1u].y + all[i + 2u].y) / 3.0f;
++        for (uint32_t k = op.firstVertex; k + 3u <= firstNew; k += 3u)
++        {
++            const GSHdVertex &a = all[k], &b = all[k + 1u], &c = all[k + 2u];
++            const auto side = [&](const GSHdVertex &p, const GSHdVertex &q) { return (q.x - p.x) * (y - p.y) - (q.y - p.y) * (x - p.x); };
++            const float ab = side(a, b), bc = side(b, c), ca = side(c, a);
++            if ((ab > 0.0f && bc > 0.0f && ca > 0.0f) || (ab < 0.0f && bc < 0.0f && ca < 0.0f))
++                return true;
++        }
++    }
++    return false;
 +}
 +
 +const GSHdRecorder::Target *GSHdRecorder::DrawnAt(uint32_t block) const
@@ -4229,22 +4393,112 @@ index 0000000..0c91545
 +    m_depthBases.insert(ctx.zbuf.zbp * 32u);
 +    if (state.prim.tme && !samplesTarget && m_depthBases.count(ctx.tex0.tbp0) != 0u)
 +        NoteGap("texture out of the depth buffer", ctx.tex0.tbp0, ctx.tex0.tbw, ctx.tex0.psm, static_cast<uint32_t>(ctx.tex0.tw) << 4 | ctx.tex0.th);
++    // These the renderers do since issue 4; they are named to see which of them an effect of the game uses.
 +    if ((ctx.test & 0x4000u) != 0u)
-+        NoteGap("test of the target's alpha", ctx.frame.fbp * 32u, ctx.frame.fbw, ctx.frame.psm, static_cast<uint32_t>(ctx.test >> 15) & 1u);
++        NoteGap("done: test of the target's alpha", ctx.frame.fbp * 32u, ctx.frame.fbw, ctx.frame.psm, static_cast<uint32_t>(ctx.test >> 15) & 1u);
 +    if (state.pabe && state.prim.abe)
-+        NoteGap("blending switched pixel by pixel", ctx.frame.fbp * 32u, ctx.frame.fbw, ctx.frame.psm, 0u);
++        NoteGap("done: blending switched pixel by pixel", ctx.frame.fbp * 32u, ctx.frame.fbw, ctx.frame.psm, 0u);
 +    for (uint32_t shift = 0; shift < 32u; shift += 8u)
 +        if (const uint32_t part = (ctx.frame.fbmsk >> shift) & 0xFFu; part != 0u && part != 0xFFu)
 +        {
-+            NoteGap("part of a colour's bits kept", ctx.frame.fbp * 32u, ctx.frame.fbw, ctx.frame.psm, ctx.frame.fbmsk);
++            NoteGap("done: part of a colour's bits kept", ctx.frame.fbp * 32u, ctx.frame.fbw, ctx.frame.psm, ctx.frame.fbmsk);
 +            break;
 +        }
++    if (samplesTarget && (ctx.tex0.psm != GS_PSM_CT32 || ctx.frame.fbw != 10u || ctx.tex0.tbw != 10u))
++        NoteGap("done: a drawn picture as a texture", ctx.tex0.tbp0, ctx.tex0.tbw, ctx.tex0.psm, ctx.frame.fbp << 6 | ctx.frame.fbw);
 +}
 +
 +void GSHdRecorder::MemoryRead(uint32_t psm, uint32_t bp, uint32_t bw, bool toHost)
 +{
 +    if (noteGaps() && DrawnAt(bp))
-+        NoteGap(toHost ? "a drawn picture read back by the game" : "a drawn picture copied within memory", bp, bw, psm, 0u);
++        NoteGap(toHost ? "a drawn picture read back by the game" : "done: a drawn picture copied within memory", bp, bw, psm, 0u);
++}
++
++void GSHdRecorder::MemoryCopied(const GSTransferCommand &copy)
++{
++    const GSBitBltBuf &at = copy.bitbltbuf;
++    const uint32_t width = copy.trxreg.rrw, height = copy.trxreg.rrh, sbw = std::max<uint32_t>(at.sbw, 1u), dbw = std::max<uint32_t>(at.dbw, 1u);
++    const bool alike = (isColor32(at.spsm) && isColor32(at.dpsm)) || (isColor16(at.spsm) && at.spsm == at.dpsm);
++    const Source from = alike && width != 0u && height != 0u ? FindSource(at.spsm, at.sbp, sbw) : Source{};
++    Source to;
++    if (from.target && at.dbp % 32u == 0u)
++    {
++        // Into a picture that is there, or into a buffer of its own.
++        to = FindSource(at.dpsm, at.dbp, dbw);
++        if (!to.target)
++        {
++            to.target = &FindTarget({at.dbp / 32u, dbw});
++            to.target->psm = at.dpsm;
++            to.target->bottom = 0u;
++        }
++        // What lay there must arrive before the copy, and nothing of the copy itself: local memory holds no pictures.
++        FlushRefresh(*from.target);
++        FlushRefresh(*to.target);
++    }
++    else if (from.target && noteGaps())
++    {
++        NoteGap("a drawn picture copied to the middle of a page", at.dbp, dbw, at.dpsm, 0u);
++    }
++    MemoryWritten(at.dpsm, at.dbp, dbw, copy.trxpos.dsax, copy.trxpos.dsay, width, height);
++    if (!to.target)
++        return;
++    CloseHud();
++    Target &target = *to.target;
++    const uint32_t x = to.x + copy.trxpos.dsax, y = to.y + copy.trxpos.dsay;
++    if (x >= target.key.fbw * 64u || y >= kTargetHeight)
++        return;
++    target.refresh = false;
++    target.valid = true;
++    target.bottom = std::max(target.bottom, std::min(y + height, kTargetHeight));
++    target.drawn = ++m_drawn;
++
++    GSHdOp op;
++    op.target = target.key;
++    op.samplesTarget = op.copy = true;
++    op.source = from.target->key;
++    op.sourceX = from.x;
++    op.sourceY = from.y;
++    GSDrawState &state = op.state;
++    state.prim.type = GS_PRIM_SPRITE;
++    state.prim.tme = state.prim.fst = true;
++    state.colclamp = 1u;
++    state.textureWidth = static_cast<uint16_t>(from.target->key.fbw * 64u);
++    state.textureHeight = static_cast<uint16_t>(kTargetHeight);
++    state.context.frame.fbp = static_cast<decltype(state.context.frame.fbp)>(target.key.fbp);
++    state.context.frame.fbw = static_cast<decltype(state.context.frame.fbw)>(target.key.fbw);
++    state.context.frame.psm = at.dpsm;
++    state.context.frame.fbmsk = at.dpsm == GS_PSM_CT24 || at.spsm == GS_PSM_CT24 ? 0xFF000000u : 0u;
++    state.context.scissor.x0 = static_cast<decltype(state.context.scissor.x0)>(x);
++    state.context.scissor.y0 = static_cast<decltype(state.context.scissor.y0)>(y);
++    state.context.scissor.x1 = static_cast<decltype(state.context.scissor.x1)>(std::min(x + width, target.key.fbw * 64u) - 1u);
++    state.context.scissor.y1 = static_cast<decltype(state.context.scissor.y1)>(std::min(y + height, kTargetHeight) - 1u);
++    state.context.zbuf = m_lastState.context.zbuf;
++    state.context.zbuf.zmask = true;
++    state.context.test = 0x30000u; // no test at all
++    state.context.tex0.psm = GS_PSM_CT32; // the pixels as they are
++    state.context.tex0.tfx = 1;
++    state.context.tex0.tcc = 1;
++    const bool whole = x == 0u && copy.trxpos.ssax == 0u && from.x == 0u && static_cast<float>(width) >= kPictureWidth;
++    if (whole)
++        target.wide = from.target->wide;
++    const auto corner = [&](uint32_t right, uint32_t below)
++    {
++        GSHdVertex v{};
++        v.x = static_cast<float>(x + right);
++        v.y = static_cast<float>(y + below);
++        v.s = static_cast<float>(copy.trxpos.ssax + right) / static_cast<float>(state.textureWidth);
++        v.t = static_cast<float>(copy.trxpos.ssay + below) / static_cast<float>(state.textureHeight);
++        v.q = 1.0f;
++        std::fill(std::begin(v.rgba), std::end(v.rgba), uint8_t{0x80});
++        v.anchor = whole ? GSHdVertex::Stretch : GSHdVertex::World;
++        return v;
++    };
++    op.firstVertex = static_cast<uint32_t>(m_frame->vertices.size());
++    op.vertexCount = 6u;
++    const GSHdVertex a = corner(0u, 0u), b = corner(width, 0u), c = corner(0u, height), d = corner(width, height);
++    m_frame->vertices.insert(m_frame->vertices.end(), {a, b, c, c, b, d});
++    m_frame->ops.push_back(std::move(op));
++    m_canRepeat = false;
 +}
 +
 +void GSHdRecorder::FlushRefresh(Target &target)
@@ -4259,10 +4513,15 @@ index 0000000..0c91545
 +    op.width = target.key.fbw * 64u;
 +    op.height = std::min(target.refreshY1, kTargetHeight) - target.refreshY0;
 +    op.pixels.resize(static_cast<size_t>(op.width) * op.height);
-+    const GSMem::PixelOffsetFn offset = GSMem::TargetPixelOffset(GS_PSM_CT32);
++    const bool sixteen = isColor16(target.psm);
++    const GSMem::PixelOffsetFn offset = GSMem::TargetPixelOffset(static_cast<uint8_t>(sixteen ? target.psm : GS_PSM_CT32));
 +    for (uint32_t y = 0; y < op.height; ++y)
 +        for (uint32_t x = 0; x < op.width; ++x)
-+            std::memcpy(&op.pixels[static_cast<size_t>(y) * op.width + x], m_vram + offset(target.key.fbp * 32u, target.key.fbw, x, y + op.y), 4u);
++        {
++            uint32_t pixel = 0u;
++            std::memcpy(&pixel, m_vram + offset(target.key.fbp * 32u, target.key.fbw, x, y + op.y), sixteen ? 2u : 4u);
++            op.pixels[static_cast<size_t>(y) * op.width + x] = sixteen ? GSTexel::Rgba5551ToRgba8888(static_cast<uint16_t>(pixel)) : pixel;
++        }
 +    m_frame->ops.push_back(std::move(op));
 +    m_canRepeat = false;
 +}
@@ -4287,21 +4546,22 @@ index 0000000..0c91545
 +    for (Target &target : m_targets)
 +    {
 +        const uint32_t first = target.key.fbp * 32u;
-+        const uint32_t rowBlocks = target.key.fbw * 32u; // a row of pages, 32 lines
-+        if (highest < first || lowest >= first + rowBlocks * (kTargetHeight / 32u))
++        const uint32_t rowBlocks = target.key.fbw * 32u; // a row of pages, 32 lines or 64 with 16 bits
++        const uint32_t lines = pageHeight(target.psm);
++        if (highest < first || lowest >= first + rowBlocks * (kTargetHeight / lines))
 +            continue;
-+        if (isColor32(psm) && bw == target.key.fbw && lowest >= first)
++        if ((isColor16(target.psm) ? psm == target.psm : isColor32(psm)) && bw == target.key.fbw && lowest >= first)
 +        {
 +            // An image for the buffer itself.
-+            const uint32_t y0 = (lowest - first) / rowBlocks * 32u;
-+            const uint32_t y1 = ((highest - first) / rowBlocks + 1u) * 32u;
++            const uint32_t y0 = (lowest - first) / rowBlocks * lines;
++            const uint32_t y1 = ((highest - first) / rowBlocks + 1u) * lines;
 +            target.refreshY0 = target.refresh ? std::min(target.refreshY0, y0) : y0;
 +            target.refreshY1 = target.refresh ? std::max(target.refreshY1, y1) : y1;
 +            target.refresh = true;
 +        }
-+        else
++        else if (lowest < first + (target.bottom + lines - 1u) / lines * rowBlocks)
 +        {
-+            // Other data lives there now.
++            // Other data lives there now. Below the picture's last line it always did.
 +            target.valid = false;
 +        }
 +    }
@@ -4413,6 +4673,7 @@ index 0000000..0c91545
 +    const float offsetX = static_cast<float>(state.context.xyoffset.ofx) / 16.0f;
 +    const float offsetY = static_cast<float>(state.context.xyoffset.ofy) / 16.0f;
 +    const uint32_t count = batch.vertexCount;
++    target.drawn = ++m_drawn;
 +
 +    GSHdVertex in[3];
 +    bool flat = true; // drawn without perspective
@@ -4459,6 +4720,8 @@ index 0000000..0c91545
 +        y1 = std::max(y1, in[i].y);
 +        onEdges = onEdges && (in[i].x <= kEdge || in[i].x >= kPictureWidth - kEdge);
 +    }
++    if (x1 > 0.0f && x0 <= static_cast<float>(state.context.scissor.x1) && y1 > static_cast<float>(state.context.scissor.y0))
++        target.bottom = std::max(target.bottom, static_cast<uint32_t>(std::min(std::ceil(y1), static_cast<float>(state.context.scissor.y1) + 1.0f)));
 +    // Fades, clears, bars and full-screen effects cover the whole picture however wide it is.
 +    const bool stretch = flat && onEdges && x0 <= kEdge && x1 >= kPictureWidth - kEdge;
 +    if (!flat)
@@ -4565,7 +4828,21 @@ index 0000000..0c91545
 +    {
 +        const size_t before = m_frame->vertices.size();
 +        EmitVertices(batch, FindTarget(m_frame->ops.back().target));
-+        m_frame->ops.back().vertexCount += static_cast<uint32_t>(m_frame->vertices.size() - before);
++        StayWide(m_frame->ops.back(), static_cast<uint32_t>(before));
++        const uint32_t added = static_cast<uint32_t>(m_frame->vertices.size() - before);
++        // A picture laid over itself several times blurs more each time, so every layer has to see the one before.
++        const GSHdOp &last = m_frame->ops.back();
++        if (last.samplesTarget && last.source == last.target && SeesItself(last, static_cast<uint32_t>(before)))
++        {
++            GSHdOp again = last;
++            again.firstVertex = static_cast<uint32_t>(before);
++            again.vertexCount = added;
++            m_frame->ops.push_back(std::move(again));
++        }
++        else
++        {
++            m_frame->ops.back().vertexCount += added;
++        }
 +        CoverSight(state, static_cast<uint32_t>(before), m_frame->ops.back().texture);
 +        m_hudGrew = true;
 +        return;
@@ -4573,6 +4850,9 @@ index 0000000..0c91545
 +
 +    const GSHdTargetKey key{state.context.frame.fbp, state.context.frame.fbw};
 +    Target &target = FindTarget(key);
++    target.psm = state.context.frame.psm;
++    if (!target.valid)
++        target.bottom = 0u;
 +    FlushRefresh(target);
 +
 +    // The game draws its 2D overlay with the second context and everything else with the first.
@@ -4592,11 +4872,13 @@ index 0000000..0c91545
 +    op.state = state;
 +    if (state.prim.tme)
 +    {
-+        if (Target *source = FindSource(state))
++        if (const Source source = FindSource(state.context.tex0.psm, state.context.tex0.tbp0, state.context.tex0.tbw); source.target)
 +        {
-+            FlushRefresh(*source);
++            FlushRefresh(*source.target);
 +            op.samplesTarget = true;
-+            op.source = source->key;
++            op.source = source.target->key;
++            op.sourceX = source.x;
++            op.sourceY = source.y;
 +        }
 +        else
 +        {
@@ -4609,6 +4891,7 @@ index 0000000..0c91545
 +
 +    op.firstVertex = static_cast<uint32_t>(m_frame->vertices.size());
 +    EmitVertices(batch, target);
++    StayWide(op, op.firstVertex);
 +    op.vertexCount = static_cast<uint32_t>(m_frame->vertices.size()) - op.firstVertex;
 +    CoverSight(state, op.firstVertex, op.texture);
 +    m_frame->ops.push_back(std::move(op));
@@ -4616,8 +4899,8 @@ index 0000000..0c91545
 +    m_lastState = state;
 +    m_lastClutGeneration = clutGeneration;
 +    m_lastWrites = m_writes;
-+    // This also joins primitives sampling their own target, which then do not see each other. The game only
-+    // does that with the two halves of a full-screen rectangle, where it is the better result.
++    // This also joins primitives sampling their own target, which then do not see each other: right for the two halves of
++    // a full-screen rectangle, and where they lie over each other SeesItself parts them again.
 +    m_canRepeat = true;
 +    m_hudGrew = true;
 +}
@@ -4829,6 +5112,45 @@ index 0000000..0c91545
 +    m_canRepeat = false;
 +}
 +
++// The console's output lays the first buffer over the second one or over a plain colour: a fade, a flash or a blur that
++// never shows in the buffers themselves.
++void GSHdRecorder::Output(const GSPresentationRequest &display, bool onlySecond)
++{
++    if (onlySecond)
++        return;
++    const uint32_t pmode = static_cast<uint32_t>(display.pmode);
++    const bool constant = (pmode & 0x20u) != 0u, plain = (pmode & 0x80u) != 0u;
++    const uint32_t share = (pmode >> 8) & 0xFFu;
++    const GSHdTargetKey behind{static_cast<uint32_t>(display.dispfb2 & 0x1FFu), static_cast<uint32_t>((display.dispfb2 >> 9) & 0x3Fu)};
++    const bool both = (pmode & 2u) != 0u && display.display2 != 0u && behind.fbw != 0u;
++    // The first buffer alone counts as opaque unless one number says otherwise, as in the console's own picture so far.
++    if (!constant && !both)
++        return;
++    if (constant && share == 0xFFu)
++        return;
++    GSHdOutput &output = m_frame->output;
++    output.share = constant ? static_cast<float>(share) / 255.0f : -1.0f;
++    for (uint32_t i = 0; i < 3u; ++i)
++        output.colour[i] = static_cast<float>((display.bgcolor >> (8u * i)) & 0xFFu) / 255.0f;
++    if (both && !plain)
++    {
++        output.x = static_cast<uint32_t>((display.dispfb2 >> 32) & 0x7FFu);
++        output.y = static_cast<uint32_t>((display.dispfb2 >> 43) & 0x7FFu);
++        const auto apart = [](uint32_t a, uint32_t b) { return a > b ? a - b : b - a; };
++        // The same picture twice, a line apart, only calms a television's flicker.
++        if (behind == m_frame->display && apart(output.x, m_frame->displayX) <= 1u && apart(output.y, m_frame->displayY) <= 1u)
++            return;
++        FlushRefresh(FindTarget(behind));
++        output.second = true;
++        output.behind = behind;
++        output.width = std::min((static_cast<uint32_t>((display.display2 >> 32) & 0xFFFu) + 1u) / (static_cast<uint32_t>((display.display2 >> 23) & 0xFu) + 1u), behind.fbw * 64u);
++        output.height = std::min((static_cast<uint32_t>((display.display2 >> 44) & 0x7FFu) + 1u) / (static_cast<uint32_t>((display.display2 >> 27) & 0x3u) + 1u), kTargetHeight);
++    }
++    output.blended = true;
++    if (noteGaps())
++        NoteGap("done: buffers blended by the video output", static_cast<uint32_t>(output.second ? behind.fbp * 32u : 0u), behind.fbw, 0u, pmode & 0xFFu);
++}
++
 +void GSHdRecorder::EndFrame(const GSPresentationRequest &display)
 +{
 +    ++m_frameNumber;
@@ -4898,6 +5220,7 @@ index 0000000..0c91545
 +        m_frame->displayY = static_cast<uint32_t>((dispfb >> 43) & 0x7FFu);
 +        m_frame->displayWidth = std::min(width, shown.fbw * 64u);
 +        m_frame->displayHeight = std::min(height, kTargetHeight);
++        Output(display, second);
 +    }
 +
 +    const uint64_t arrived = g_texturesArrived.load(std::memory_order_relaxed);
@@ -4935,11 +5258,12 @@ index 0000000..0c91545
 +}
 diff --git a/ps2xRuntime/src/lib/gs/gs_hd_renderer.cpp b/ps2xRuntime/src/lib/gs/gs_hd_renderer.cpp
 new file mode 100644
-index 0000000..eed58c3
+index 0000000..26aa136
 --- /dev/null
 +++ b/ps2xRuntime/src/lib/gs/gs_hd_renderer.cpp
-@@ -0,0 +1,936 @@
+@@ -0,0 +1,1039 @@
 +#include "runtime/gs/gs_hd.h"
++#include "gs_hd_draw.h"
 +
 +#if !defined(PLATFORM_VITA)
 +
@@ -4971,6 +5295,7 @@ index 0000000..eed58c3
 +    constexpr uint32_t kMainBufferWidth = 10u; // FBW of the picture buffers; smaller ones hold effects
 +    // The game clips its geometry this far outside the picture, so a wider view has nothing to show.
 +    constexpr float kMaxMargin = 320.0f;
++    constexpr uint32_t kHeldCopies = 16u; // of a target in one list, for small draws the card cannot blend; more would cost too much
 +    constexpr size_t kRecentLists = 4u;
 +    constexpr GLint kTextureLevels = 4; // smaller levels would mix neighbouring images of a shared texture
 +
@@ -5037,7 +5362,8 @@ index 0000000..eed58c3
 +uniform sampler2D uTarget;   // what the target held, for blends with its alpha
 +uniform int uTextured;
 +uniform int uFunction;
-+uniform int uTextureAlpha;
++uniform int uFlags;         // gs_hd_draw.h
++uniform int uKept;          // colour bits that stay as they were
 +uniform vec4 uTexMap;     // scale and offset from texture coordinates to the sampled image
 +uniform ivec2 uWrap;
 +uniform vec4 uRegion;     // region clamp in texture coordinates
@@ -5082,41 +5408,79 @@ index 0000000..eed58c3
 +        if (uWrap.x == 2) uv.x = clamp(uv.x, uRegion.x, uRegion.y);
 +        if (uWrap.y == 2) uv.y = clamp(uv.y, uRegion.z, uRegion.w);
 +        vec4 t = texture(uTexture, uv * uTexMap.xy + uTexMap.zw) * 255.0;
++        // A drawn picture read in a format without an alpha of its own, or with a single bit of it.
++        int texels = (uFlags >> 6) & 3;
++        if (texels != 0)
++        {
++            float ta0 = float((uFunction >> 8) & 255), ta1 = float((uFunction >> 16) & 255);
++            bool set = texels == 2 && t.a > 127.5;
++            t.a = set ? ta1 : (uFlags & 256) != 0 && max(t.r, max(t.g, t.b)) < 0.5 ? 0.0 : ta0;
++        }
 +        vec3 rgb = t.rgb;
 +        float a = t.a;
-+        if (uFunction != 1)
++        int function = uFunction & 3;
++        if (function != 1)
 +        {
 +            rgb = t.rgb * c.rgb / 128.0;
-+            if (uFunction == 0)
++            if (function == 0)
 +                a = t.a * c.a / 128.0;
 +            else
 +                rgb += c.a;
-+            if (uFunction == 2)
++            if (function == 2)
 +                a = t.a + c.a;
 +        }
-+        c = min(vec4(rgb, uTextureAlpha != 0 ? a : c.a), 255.0);
++        c = min(vec4(rgb, (uFlags & 1) != 0 ? a : c.a), 255.0);
 +    }
 +    c.a = floor(c.a + 0.5);
 +    if (passes(c.a) == (uAlphaTest.z != 0))
 +        discard;
 +    if (uFogged != 0)
 +        c.rgb = mix(uFogColor, c.rgb, vFog);
++    // Bits 1 and 2: the old alpha's highest bit has to be clear or set. 3: it is always set in what is stored. 4: blend here.
++    int wanted = (uFlags >> 1) & 3;
 +#ifdef HELD
 +    vec4 held = HELD;
++#else
++    vec4 held = uBlend.z < -1.5 || wanted != 0 || (uFlags & 16) != 0 ? texelFetch(uTarget, ivec2(gl_FragCoord.xy), 0) : vec4(0.0);
++#endif
++    if (wanted != 0 && (held.a * 255.0 > 127.5) != (wanted == 2))
++        discard;
++    float stored = (uFlags & 8) != 0 && c.a < 128.0 ? c.a + 128.0 : c.a;
++    if ((uFlags & 16) != 0)
++    {
++        float C = uBlend.z < -1.5 ? held.a * 255.0 / 128.0 : uBlend.z < 0.0 ? c.a / 128.0 : uBlend.z;
++        // Everything the card's blending cannot do: old colours that grow, switching pixel by pixel, bits that stay.
++        vec3 now = c.rgb / 255.0;
++        if ((uFlags & 512) != 0 && ((uFlags & 32) == 0 || c.a > 127.5))
++            now = clamp(now * (uBlend.x + uBlend.y * C) + held.rgb * (float((uFlags >> 10) & 1) + float(((uFlags >> 11) & 3) - 1) * C), 0.0, 1.0);
++        int kept = uKept, keptAlpha = (uFlags >> 16) & 255;
++        if (kept != 0)
++        {
++            ivec3 mask = ivec3(kept, kept >> 8, kept >> 16) & 255;
++            now = vec3((ivec3(now * 255.0 + 0.5) & ~mask) | (ivec3(held.rgb * 255.0 + 0.5) & mask)) / 255.0;
++        }
++        if (keptAlpha != 0)
++            stored = float((int(stored) & ~keptAlpha) | (int(held.a * 255.0 + 0.5) & keptAlpha));
++        oColor = vec4(now, stored / 255.0);
++#ifndef HELD
++        oFactor = vec4(0.0);
++#endif
++        return;
++    }
++#ifdef HELD
 +    float C = uBlend.z < -1.5 ? held.a * 255.0 / 128.0 : uBlend.z < 0.0 ? c.a / 128.0 : uBlend.z;
 +    vec3 rgb = c.rgb / 255.0;
 +    if (uOld.x != 2)
 +        rgb = clamp(rgb * (uBlend.x + uBlend.y * C) + held.rgb * (float(uOld.x) + float(uOld.y) * C), 0.0, 1.0);
-+    oColor = vec4(rgb, c.a / 255.0);
++    oColor = vec4(rgb, stored / 255.0);
 +#else
-+    vec4 held = uBlend.z < -1.5 ? texelFetch(uTarget, ivec2(gl_FragCoord.xy), 0) : vec4(0.0);
 +    float C = uBlend.z < -1.5 ? held.a * 255.0 / 128.0 : uBlend.z < 0.0 ? c.a / 128.0 : uBlend.z;
 +    vec3 rgb = c.rgb / 255.0 * (uBlend.x + uBlend.y * C);
 +    // The card takes no factor above 1, so its 1 - C stops at 0 and the picture came out up to twice as bright. What the
 +    // old colour takes away beyond that is taken away here.
 +    if (uBlend.z < -2.5 && C > 1.0)
 +        rgb += held.rgb * (1.0 - C);
-+    oColor = vec4(rgb, c.a / 255.0);
++    oColor = vec4(rgb, stored / 255.0);
 +    oFactor = vec4(C);
 +#endif
 +}
@@ -5136,18 +5500,31 @@ index 0000000..eed58c3
 +    const char *kPresentFragmentShader = R"(
 +in vec2 vUv;
 +uniform sampler2D uTexture;
++uniform vec4 uSource;
 +uniform ivec2 uTaps;
++uniform sampler2D uBehind; // a second buffer the console's output shows through the first
++uniform vec4 uBehindSource;
++uniform vec4 uOutput;      // the plain colour in its place; w: the first buffer's share, below 0 its own alpha says it
++uniform int uBlended;      // 0: only the first, 1: over the colour, 2: over the second buffer
 +out vec4 oColor;
 +void main()
 +{
 +    // Averages the rendered pixels a window pixel covers.
 +    vec2 dx = dFdx(vUv), dy = dFdy(vUv);
 +    vec3 sum = vec3(0.0);
++    vec2 across = (uBehindSource.zw - uBehindSource.xy) / (uSource.zw - uSource.xy);
 +    for (int y = 0; y < uTaps.y; ++y)
 +        for (int x = 0; x < uTaps.x; ++x)
 +        {
 +            vec2 o = (vec2(x, y) + 0.5) / vec2(uTaps) - 0.5;
-+            sum += texture(uTexture, vUv + dx * o.x + dy * o.y).rgb;
++            vec2 at = vUv + dx * o.x + dy * o.y;
++            vec4 shown = texture(uTexture, at);
++            if (uBlended != 0)
++            {
++                vec3 behind = uBlended == 2 ? texture(uBehind, uBehindSource.xy + (at - uSource.xy) * across).rgb : uOutput.rgb;
++                shown.rgb = mix(behind, shown.rgb, uOutput.w < 0.0 ? min(shown.a * 2.0, 1.0) : uOutput.w);
++            }
++            sum += shown.rgb;
 +        }
 +    oColor = vec4(sum / float(uTaps.x * uTaps.y), 1.0);
 +}
@@ -5208,6 +5585,7 @@ index 0000000..eed58c3
 +    GLuint copy = 0; // what a draw sampling its own target reads
 +    GLuint copyFramebuffer = 0;
 +    bool copyCurrent = false;
++    bool copyShared = false; // the copy only lacks small draws that read it themselves
 +    uint32_t width = 0;
 +    uint32_t height = 0;
 +    float margin = 0.0f;
@@ -5242,14 +5620,16 @@ index 0000000..eed58c3
 +    bool wide = false;
 +    GSHdTargetKey display{};
 +    uint32_t displayX = 0, displayY = 0, displayWidth = 640, displayHeight = 480;
++    GSHdOutput output{};
++    uint32_t heldCopies = 0; // made in this list for what the card cannot blend
 +
 +    struct
 +    {
-+        GLint view, textured, function, textureAlpha, texMap, wrap, region, fogged, fogColor, alphaTest, blend, maxZ, old;
++        GLint view, textured, function, flags, kept, texMap, wrap, region, fogged, fogColor, alphaTest, blend, maxZ, old;
 +    } u{};
 +    struct
 +    {
-+        GLint source, taps;
++        GLint source, taps, behindSource, output, blended;
 +    } p{};
 +
 +    void DestroyTargets()
@@ -5399,7 +5779,7 @@ index 0000000..eed58c3
 +        glBlitFramebuffer(0, 0, static_cast<GLint>(op.width), static_cast<GLint>(op.height),
 +                          x0, static_cast<GLint>(op.y * scale), x0 + static_cast<GLint>(op.width * scale), static_cast<GLint>((op.y + op.height) * scale),
 +                          GL_COLOR_BUFFER_BIT, GL_LINEAR);
-+        target.copyCurrent = false;
++        target.copyCurrent = target.copyShared = false;
 +    }
 +
 +    GLuint CopyOf(Target &target)
@@ -5491,14 +5871,15 @@ index 0000000..eed58c3
 +    Target &target = FindTarget(op.target);
 +    const bool hasTexture = state.prim.tme;
 +    GLuint texture = 0;
-+    float mapX = 1.0f, mapY = 1.0f, offsetX = 0.0f;
++    float mapX = 1.0f, mapY = 1.0f, offsetX = 0.0f, offsetY = 0.0f;
 +    if (op.samplesTarget)
 +    {
 +        Target &source = FindTarget(op.source);
 +        texture = op.source == op.target ? CopyOf(source) : source.color;
 +        mapX = static_cast<float>(state.textureWidth) / source.logicalWidth;
 +        mapY = static_cast<float>(state.textureHeight) / static_cast<float>(kTargetHeight);
-+        offsetX = source.margin / source.logicalWidth;
++        offsetX = (source.margin + static_cast<float>(op.sourceX)) / source.logicalWidth;
++        offsetY = static_cast<float>(op.sourceY) / static_cast<float>(kTargetHeight);
 +        // A copy of the whole picture stays one when the picture is wider. Only the square copy, the
 +        // reflection in the cars' paint, keeps showing the middle of the view.
 +        const bool wholePicture = op.target.fbw >= kMainBufferWidth
@@ -5507,7 +5888,7 @@ index 0000000..eed58c3
 +        if (wholePicture && source.margin > 0.0f)
 +        {
 +            mapX = static_cast<float>(state.textureWidth) / kPictureWidth;
-+            offsetX = 0.0f;
++            offsetX = static_cast<float>(op.sourceX) / kPictureWidth;
 +        }
 +    }
 +    else if (hasTexture)
@@ -5518,9 +5899,14 @@ index 0000000..eed58c3
 +        texture = found->second;
 +    }
 +
-+    if (blending == Blending::DualSource && state.prim.abe && ((state.context.alpha >> 4) & 3u) == 1u) // the rain's drops on the windscreen, the heat over the road
++    GSHdDrawBits bits = GSHdBitsOf(op);
++    const bool bends = state.prim.abe && ((state.context.alpha >> 4) & 3u) == 1u; // the rain's drops on the windscreen, the heat over the road
++    const bool large = frame.vertices[op.firstVertex].anchor == GSHdVertex::Stretch;
++    if (blending == Blending::DualSource && !bends && !large && bits.HoldsTarget() && !target.copyShared && !target.copyCurrent && ++heldCopies > kHeldCopies)
++        Simplify(bits);
++    if (blending == Blending::DualSource && (bends || bits.HoldsTarget()))
 +    {
-+        const GLuint held = CopyOf(target);
++        const GLuint held = target.copyShared && !large && !bends ? target.copy : CopyOf(target);
 +        glActiveTexture(GL_TEXTURE1);
 +        glBindTexture(GL_TEXTURE_2D, held);
 +        glActiveTexture(GL_TEXTURE0);
@@ -5547,9 +5933,7 @@ index 0000000..eed58c3
 +        { return (static_cast<float>((ctx.clamp >> shift) & 0x3FFu) + 0.5f) / static_cast<float>(size); };
 +        glUniform2i(u.wrap, static_cast<GLint>(wrapU), static_cast<GLint>(wrapV));
 +        glUniform4f(u.region, bound(4u, state.textureWidth), bound(14u, state.textureWidth), bound(24u, state.textureHeight), bound(34u, state.textureHeight));
-+        glUniform4f(u.texMap, mapX, mapY, offsetX, 0.0f);
-+        glUniform1i(u.function, ctx.tex0.tfx);
-+        glUniform1i(u.textureAlpha, ctx.tex0.tcc ? 1 : 0);
++        glUniform4f(u.texMap, mapX, mapY, offsetX, offsetY);
 +        glActiveTexture(GL_TEXTURE0);
 +        glBindTexture(GL_TEXTURE_2D, texture);
 +        // The overlay is drawn at its own size and packs images side by side; it needs no smaller levels.
@@ -5561,6 +5945,16 @@ index 0000000..eed58c3
 +    glUniform3f(u.fogColor, state.fogR, state.fogG, state.fogB);
 +    glUniform1f(u.maxZ, static_cast<float>(maxDepth(ctx.zbuf.psm)));
 +    SetBlend(state);
++    glUniform1i(u.function, bits.function);
++    glUniform1i(u.flags, bits.flags);
++    glUniform1i(u.kept, bits.kept);
++    if (bits.blends && blending == Blending::DualSource)
++    {
++        const uint32_t alpha = static_cast<uint32_t>(ctx.alpha);
++        const float factor = ((alpha >> 4) & 3u) == 0u ? -1.0f : ((alpha >> 4) & 3u) == 1u ? -2.0f : ((alpha >> 4) & 3u) == 2u ? static_cast<float>((ctx.alpha >> 32) & 0xFFu) / 128.0f : 1.0f;
++        glUniform3f(u.blend, ((alpha >> 6) & 3u) == 0u ? 1.0f : 0.0f, bits.newWithC, factor);
++        glDisable(GL_BLEND);
++    }
 +
 +    glEnable(GL_DEPTH_TEST);
 +    if (depthClamp)
@@ -5581,10 +5975,12 @@ index 0000000..eed58c3
 +    if (alphaFunction != 1u && alphaFail != 0u)
 +        draw(true, alphaFail != 2u, alphaFail == 1u, alphaFail == 2u);
 +    target.copyCurrent = false;
++    target.copyShared = bits.HoldsTarget() && !large && !bends;
 +}
 +
 +void GSHdRenderer::Impl::DrawList(const GSHdFrame &frame, const GSHdSettings &settings)
 +{
++    heldCopies = 0u;
 +    glUseProgram(program);
 +    glBindVertexArray(vao);
 +    glBindBuffer(GL_ARRAY_BUFFER, vbo);
@@ -5624,6 +6020,9 @@ index 0000000..eed58c3
 +        displayY = frame.displayY;
 +        displayWidth = frame.displayWidth;
 +        displayHeight = frame.displayHeight;
++        output = frame.output;
++        if (output.second)
++            FindTarget(output.behind);
 +    }
 +}
 +
@@ -5676,11 +6075,14 @@ index 0000000..eed58c3
 +    if (!impl->program || !impl->presentProgram)
 +        return false;
 +    const auto at = [&](const char *name) { return glGetUniformLocation(impl->program, name); };
-+    impl->u = {at("uView"), at("uTextured"), at("uFunction"), at("uTextureAlpha"), at("uTexMap"), at("uWrap"), at("uRegion"),
++    impl->u = {at("uView"), at("uTextured"), at("uFunction"), at("uFlags"), at("uKept"), at("uTexMap"), at("uWrap"), at("uRegion"),
 +               at("uFogged"), at("uFogColor"), at("uAlphaTest"), at("uBlend"), at("uMaxZ"), at("uOld")};
-+    impl->p = {glGetUniformLocation(impl->presentProgram, "uSource"), glGetUniformLocation(impl->presentProgram, "uTaps")};
++    impl->p = {glGetUniformLocation(impl->presentProgram, "uSource"), glGetUniformLocation(impl->presentProgram, "uTaps"), glGetUniformLocation(impl->presentProgram, "uBehindSource"),
++               glGetUniformLocation(impl->presentProgram, "uOutput"), glGetUniformLocation(impl->presentProgram, "uBlended")};
 +    glUseProgram(impl->program);
 +    glUniform1i(at("uTarget"), 1);
++    glUseProgram(impl->presentProgram);
++    glUniform1i(glGetUniformLocation(impl->presentProgram, "uBehind"), 1);
 +    glUseProgram(0);
 +    while (glGetError() != GL_NO_ERROR)
 +    {
@@ -5846,7 +6248,31 @@ index 0000000..eed58c3
 +    const auto taps = [&](float picture, float shown)
 +    { return std::clamp(static_cast<GLint>(std::ceil(picture * static_cast<float>(gl.scale) / shown - 0.01f)), 1, 8); };
 +    glUniform2i(gl.p.taps, taps(pictureWidth, width), taps(pictureHeight, height));
++    const GSHdOutput &output = gl.output;
++    glUniform1i(gl.p.blended, !output.blended ? 0 : output.second ? 2 : 1);
++    glUniform4f(gl.p.output, output.colour[0], output.colour[1], output.colour[2], output.share);
++    if (output.blended && output.second)
++    {
++        const Target &behind = gl.FindTarget(output.behind);
++        const float side = gl.wide ? 0.0f : behind.margin;
++        const float left = (static_cast<float>(output.x) + side) / behind.logicalWidth, top = static_cast<float>(output.y) / static_cast<float>(kTargetHeight);
++        glUniform4f(gl.p.behindSource, left, top + static_cast<float>(output.height) / static_cast<float>(kTargetHeight),
++                    left + (static_cast<float>(output.width) + 2.0f * (behind.margin - side)) / behind.logicalWidth, top);
++        glActiveTexture(GL_TEXTURE1);
++        glBindTexture(GL_TEXTURE_2D, behind.color);
++        glActiveTexture(GL_TEXTURE0);
++    }
++    else
++    {
++        glUniform4f(gl.p.behindSource, 0.0f, 0.0f, 1.0f, 1.0f);
++    }
 +    glDrawArrays(GL_TRIANGLES, 0, 3);
++    if (output.blended && output.second)
++    {
++        glActiveTexture(GL_TEXTURE1);
++        glBindTexture(GL_TEXTURE_2D, 0);
++        glActiveTexture(GL_TEXTURE0);
++    }
 +    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
 +    glBindTexture(GL_TEXTURE_2D, 0);
 +    glBindVertexArray(0);
@@ -5972,10 +6398,10 @@ index 0000000..4c7a57e
 +}
 diff --git a/ps2xRuntime/src/lib/gs/gs_hd_vulkan.cpp b/ps2xRuntime/src/lib/gs/gs_hd_vulkan.cpp
 new file mode 100644
-index 0000000..29bf88a
+index 0000000..7c60d35
 --- /dev/null
 +++ b/ps2xRuntime/src/lib/gs/gs_hd_vulkan.cpp
-@@ -0,0 +1,2957 @@
+@@ -0,0 +1,2996 @@
 +#if defined(_WIN32)
 +#define VK_USE_PLATFORM_WIN32_KHR
 +#endif
@@ -5985,6 +6411,7 @@ index 0000000..29bf88a
 +
 +#include "runtime/gs/gs_hd_vulkan.h"
 +#if !defined(_WIN32)
++#include "gs_hd_draw.h"
 +#include "gs_hd_surface.h"
 +#endif
 +
@@ -6009,6 +6436,7 @@ index 0000000..29bf88a
 +    constexpr uint32_t kTargetHeight = 512u;
 +    constexpr uint32_t kMainBufferWidth = 10u;
 +    constexpr float kMaxMargin = 320.0f;
++    constexpr uint32_t kHeldCopies = 16u; // of a target in one list, for small draws the card cannot blend; more would cost too much
 +    constexpr size_t kRecentLists = 4u;
 +    constexpr uint32_t kTextureLevels = 5u; // smaller levels would mix neighbouring images of a shared texture
 +    constexpr uint32_t kSlots = 2u;         // frames the processor may be ahead of the graphics card
@@ -6138,7 +6566,9 @@ index 0000000..29bf88a
 +    struct PresentPush
 +    {
 +        float source[4];
-+        int32_t taps[4];
++        int32_t taps[4]; // z: 0 only the shown buffer, 1 over the colour, 2 over a second buffer
++        float behindSource[4];
++        float output[4]; // the colour; w: the shown buffer's share, below 0 its own alpha says it
 +    };
 +
 +    void check(VkResult result, const char *what)
@@ -6400,6 +6830,8 @@ index 0000000..29bf88a
 +    bool wide = false;
 +    GSHdTargetKey display{};
 +    uint32_t displayX = 0, displayY = 0, displayWidth = 640, displayHeight = 480;
++    GSHdOutput output{};
++    uint32_t heldCopies = 0; // made in this list for what the card cannot blend
 +
 +    // ---- set-up
 +
@@ -7685,7 +8117,7 @@ index 0000000..29bf88a
 +    DrawTarget &target = FindTarget(op.target);
 +    const bool hasTexture = state.prim.tme;
 +    Image *texture = &blank;
-+    float mapX = 1.0f, mapY = 1.0f, offsetX = 0.0f;
++    float mapX = 1.0f, mapY = 1.0f, offsetX = 0.0f, offsetY = 0.0f;
 +    if (op.samplesTarget)
 +    {
 +        DrawTarget &source = FindTarget(op.source);
@@ -7697,14 +8129,15 @@ index 0000000..29bf88a
 +        }
 +        mapX = static_cast<float>(state.textureWidth) / source.logicalWidth;
 +        mapY = static_cast<float>(state.textureHeight) / static_cast<float>(kTargetHeight);
-+        offsetX = source.margin / source.logicalWidth;
++        offsetX = (source.margin + static_cast<float>(op.sourceX)) / source.logicalWidth;
++        offsetY = static_cast<float>(op.sourceY) / static_cast<float>(kTargetHeight);
 +        const bool wholePicture = op.target.fbw >= kMainBufferWidth
 +                                      ? frame.vertices[op.firstVertex].anchor == GSHdVertex::Stretch
 +                                      : op.target.fbw > 4u;
 +        if (wholePicture && source.margin > 0.0f)
 +        {
 +            mapX = static_cast<float>(state.textureWidth) / kPictureWidth;
-+            offsetX = 0.0f;
++            offsetX = static_cast<float>(op.sourceX) / kPictureWidth;
 +        }
 +    }
 +    else if (hasTexture)
@@ -7715,16 +8148,28 @@ index 0000000..29bf88a
 +        texture = &found->second;
 +    }
 +
-+    const Blend blend = BlendOf(state);
++    Blend blend = BlendOf(state);
 +    VkImageView held = VK_NULL_HANDLE;
 +    int32_t windowMode = 1; // gs_push.glsl's mode for a textured draw
 +    const bool bends = blend.factorC == -2.0f; // the rain's drops on the windscreen, the heat over the road
 +    if (bends && wet && insideCar && effects.glass > 0.0f)
 +        return; // the game's own drops on the windscreen; ApplyEffects has put better ones there
-+    if (bends)
++    GSHdDrawBits bits = GSHdBitsOf(op);
++    const bool large = frame.vertices[op.firstVertex].anchor == GSHdVertex::Stretch;
++    const bool shared = target.copyBent && (bends || !large);
++    if (bits.HoldsTarget() && !bends && !large && !shared && !target.copyCurrent && ++heldCopies > kHeldCopies)
++        Simplify(bits);
++    if (bits.blends)
++    {
++        blend.enabled = false;
++        blend.withC = bits.newWithC;
++        blend.target = VK_BLEND_FACTOR_ZERO;
++        blend.op = VK_BLEND_OP_ADD;
++    }
++    if (bends || bits.HoldsTarget())
 +    {
 +        // Drops in a row share one copy: what a drop shows of the drop drawn before it is not worth a copy of the picture.
-+        Image &copy = target.copyBent ? target.copy : CopyOf(target);
++        Image &copy = shared ? target.copy : CopyOf(target);
 +        if (copy.layout != VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)
 +        {
 +            ClosePass();
@@ -7775,9 +8220,8 @@ index 0000000..29bf88a
 +        push.texMap[0] = mapX;
 +        push.texMap[1] = mapY;
 +        push.texMap[2] = offsetX;
++        push.texMap[3] = offsetY;
 +        push.mode[0] = windowMode;
-+        push.mode[1] = ctx.tex0.tfx;
-+        push.mode[2] = ctx.tex0.tcc ? 1 : 0;
 +        const bool mipmapped = !op.samplesTarget && !state.prim.ctxt && state.linearFilter && settings.anisotropy > 1u;
 +        sampler = Sampler(op.samplesTarget || (wrapU & 1u) != 0u, op.samplesTarget || (wrapV & 1u) != 0u, state.linearFilter, state.linearFilter, mipmapped, settings.anisotropy);
 +    }
@@ -7799,6 +8243,8 @@ index 0000000..29bf88a
 +    push.blend[1] = blend.withC;
 +    push.blend[2] = bends && blend.target == VK_BLEND_FACTOR_ONE_MINUS_SRC1_COLOR ? -3.0f : blend.factorC;
 +    push.blend[3] = static_cast<float>(maxDepth(ctx.zbuf.psm));
++    push.mode[1] = bits.function;
++    push.mode[2] = bits.flags;
 +    push.wrap[2] = static_cast<int32_t>(alphaFunction);
 +    push.wrap[3] = static_cast<int32_t>(alphaReference);
 +    const VkCompareOp compare = zFunction == 1u ? VK_COMPARE_OP_ALWAYS : zFunction == 2u ? VK_COMPARE_OP_GREATER_OR_EQUAL : VK_COMPARE_OP_GREATER;
@@ -7818,7 +8264,7 @@ index 0000000..29bf88a
 +        if (pipeline != boundPipeline)
 +            vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
 +        boundPipeline = pipeline;
-+        push.mode[3] = failing ? 1 : 0;
++        push.mode[3] = (failing ? 1 : 0) | static_cast<int32_t>(static_cast<uint32_t>(bits.kept) << 8);
 +        vkCmdPushConstants(commands, layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(push), &push);
 +        const int32_t write = depth && !ctx.zbuf.zmask ? 1 : 0;
 +        if (bound.depthWrite != write)
@@ -7845,7 +8291,7 @@ index 0000000..29bf88a
 +    if (alphaFunction != 1u && alphaFail != 0u)
 +        draw(true, alphaFail != 2u, alphaFail == 1u, alphaFail == 2u);
 +    target.copyCurrent = false;
-+    target.copyBent = bends;
++    target.copyBent = bends || (bits.HoldsTarget() && !large);
 +}
 +
 +void GSHdVulkanRenderer::Vk::CreateEffects()
@@ -8101,7 +8547,7 @@ index 0000000..29bf88a
 +        if (blurSource || (picture && (!same || state.prim.ctxt || op.samplesTarget)))
 +            ApplyEffects();
 +    }
-+    if (!picture)
++    if (!picture || op.copy)
 +        return;
 +    const bool newPicture = !state.prim.tme && !state.prim.abe && first.anchor == GSHdVertex::Stretch && (state.context.frame.fbmsk & 0xFFFFFFu) != 0xFFFFFFu;
 +    if (newPicture || (sceneDone && !(sceneDone->key == op.target)))
@@ -8577,6 +9023,7 @@ index 0000000..29bf88a
 +
 +void GSHdVulkanRenderer::Vk::DrawList(const GSHdFrame &frame, const GSHdSettings &settings)
 +{
++    heldCopies = 0u;
 +    if (!frame.vertices.empty())
 +    {
 +        Stage(frame.vertices.data(), frame.vertices.size() * sizeof(GSHdVertex), vertices, vertexOffset);
@@ -8648,6 +9095,9 @@ index 0000000..29bf88a
 +        displayY = frame.displayY;
 +        displayWidth = frame.displayWidth;
 +        displayHeight = frame.displayHeight;
++        output = frame.output;
++        if (output.second)
++            FindTarget(output.behind);
 +    }
 +}
 +
@@ -8793,6 +9243,10 @@ index 0000000..29bf88a
 +    DrawTarget *target = vk.hasDisplay ? &vk.FindTarget(vk.display) : nullptr;
 +    if (target && target->color.layout != VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)
 +        vk.Use(target->color, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
++    const GSHdOutput &output = vk.output;
++    DrawTarget *behind = target && output.blended && output.second ? &vk.FindTarget(output.behind) : nullptr;
++    if (behind && behind->color.layout != VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)
++        vk.Use(behind->color, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
 +    vk.Mark("window");
 +    Vk::Barrier(commands, vk.windowImages[vk.windowImage], VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
 +    VkRenderingAttachmentInfo color{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
@@ -8832,13 +9286,24 @@ index 0000000..29bf88a
 +    vkCmdSetViewport(commands, 0, 1, &viewport);
 +    vkCmdSetScissor(commands, 0, 1, &scissor);
 +    vk.bound.scissor = scissor;
-+    vk.Bind(target->color.view, vk.Sampler(true, true, m_settings.smooth, true, false, 1u));
++    vk.Bind(target->color.view, vk.Sampler(true, true, m_settings.smooth, true, false, 1u), behind ? behind->color.view : VK_NULL_HANDLE);
 +    const float u0 = (static_cast<float>(vk.displayX) + hidden) / target->logicalWidth;
 +    const float v0 = static_cast<float>(vk.displayY) / static_cast<float>(kTargetHeight);
 +    const auto taps = [&](float picture, float shown)
 +    { return std::clamp(static_cast<int32_t>(std::ceil(picture * static_cast<float>(vk.scale) / shown - 0.01f)), 1, 8); };
-+    const PresentPush push{{u0, v0, u0 + pictureWidth / target->logicalWidth, v0 + pictureHeight / static_cast<float>(kTargetHeight)},
++    PresentPush push{{u0, v0, u0 + pictureWidth / target->logicalWidth, v0 + pictureHeight / static_cast<float>(kTargetHeight)},
 +                           {taps(pictureWidth, width), taps(pictureHeight, height), 0, 0}};
++    push.taps[2] = !output.blended ? 0 : behind ? 2 : 1;
++    if (behind)
++    {
++        const float side = vk.wide ? 0.0f : behind->margin;
++        push.behindSource[0] = (static_cast<float>(output.x) + side) / behind->logicalWidth;
++        push.behindSource[1] = static_cast<float>(output.y) / static_cast<float>(kTargetHeight);
++        push.behindSource[2] = push.behindSource[0] + (static_cast<float>(output.width) + 2.0f * (behind->margin - side)) / behind->logicalWidth;
++        push.behindSource[3] = push.behindSource[1] + static_cast<float>(output.height) / static_cast<float>(kTargetHeight);
++    }
++    std::copy(std::begin(output.colour), std::end(output.colour), push.output);
++    push.output[3] = output.share;
 +    Push whole{}; // the layout declares the draws' larger block, and all of it has to be set
 +    std::memcpy(&whole, &push, sizeof(push));
 +    vkCmdPushConstants(commands, vk.layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(whole), &whole);
@@ -9007,10 +9472,10 @@ index ec69e25..98ba887 100644
          PixelStorageTraits<P8>::Write(PageTableP8, data, bp, bw, x, y, value);
 diff --git a/ps2xRuntime/src/lib/gs/shaders/gs_draw.frag b/ps2xRuntime/src/lib/gs/shaders/gs_draw.frag
 new file mode 100644
-index 0000000..b054a4e
+index 0000000..a091bf4
 --- /dev/null
 +++ b/ps2xRuntime/src/lib/gs/shaders/gs_draw.frag
-@@ -0,0 +1,99 @@
+@@ -0,0 +1,134 @@
 +#version 450
 +#extension GL_GOOGLE_include_directive : require
 +#include "gs_push.glsl"
@@ -9067,6 +9532,14 @@ index 0000000..b054a4e
 +        if (pc.wrap.x == 2) uv.x = clamp(uv.x, pc.region.x, pc.region.y);
 +        if (pc.wrap.y == 2) uv.y = clamp(uv.y, pc.region.z, pc.region.w);
 +        vec4 t = texture(uTexture, uv * pc.texMap.xy + pc.texMap.zw) * 255.0;
++        // A drawn picture read in a format without an alpha of its own, or with a single bit of it.
++        int texels = (pc.mode.z >> 6) & 3;
++        if (texels != 0)
++        {
++            float ta0 = float((pc.mode.y >> 8) & 255), ta1 = float((pc.mode.y >> 16) & 255);
++            bool set = texels == 2 && t.a > 127.5;
++            t.a = set ? ta1 : (pc.mode.z & 256) != 0 && max(t.r, max(t.g, t.b)) < 0.5 ? 0.0 : ta0;
++        }
 +        vec4 windows = pc.mode.x >= 2 ? windowsAt(uv) : vec4(0.0);
 +        if (pc.mode.x == 3) // the lamp is off: dark glass, on which the frames still show; a wall that is darker stays
 +        {
@@ -9075,17 +9548,18 @@ index 0000000..b054a4e
 +        }
 +        vec3 rgb = t.rgb;
 +        float a = t.a;
-+        if (pc.mode.y != 1)
++        int function = pc.mode.y & 3;
++        if (function != 1)
 +        {
 +            rgb = t.rgb * c.rgb / 128.0;
-+            if (pc.mode.y == 0)
++            if (function == 0)
 +                a = t.a * c.a / 128.0;
 +            else
 +                rgb += c.a;
-+            if (pc.mode.y == 2)
++            if (function == 2)
 +                a = t.a + c.a;
 +        }
-+        c = min(vec4(rgb, pc.mode.z != 0 ? a : c.a), 255.0);
++        c = min(vec4(rgb, (pc.mode.z & 1) != 0 ? a : c.a), 255.0);
 +        if (pc.mode.x == 2)
 +        {
 +            // Lit from inside, so neither the shading nor the rain's darkness count; the frames and curtains still show.
@@ -9093,18 +9567,44 @@ index 0000000..b054a4e
 +        }
 +    }
 +    c.a = floor(c.a + 0.5);
-+    if (passes(c.a) == (pc.mode.w != 0))
++    if (passes(c.a) == ((pc.mode.w & 1) != 0))
 +        discard;
 +    if (pc.fog.w != 0.0)
 +        c.rgb = mix(pc.fog.rgb, c.rgb, pc.air.z > 0.0 ? clearness() : vFog);
-+    vec4 held = pc.blend.z < -1.5 ? texelFetch(uTarget, ivec2(gl_FragCoord.xy), 0) : vec4(0.0);
++    // Bits 1 and 2: the old alpha's highest bit has to be clear or set. 3: it is always set in what is stored. 4: blend here.
++    int wanted = (pc.mode.z >> 1) & 3;
++    vec4 held = pc.blend.z < -1.5 || wanted != 0 || (pc.mode.z & 16) != 0 ? texelFetch(uTarget, ivec2(gl_FragCoord.xy), 0) : vec4(0.0);
++    if (wanted != 0 && (held.a * 255.0 > 127.5) != (wanted == 2))
++        discard;
++    float stored = (pc.mode.z & 8) != 0 && c.a < 128.0 ? c.a + 128.0 : c.a;
 +    float C = pc.blend.z < -1.5 ? held.a * 255.0 / 128.0 : pc.blend.z < 0.0 ? c.a / 128.0 : pc.blend.z;
++    if ((pc.mode.z & 16) != 0)
++    {
++        // Everything the card's blending cannot do: old colours that grow, switching pixel by pixel, bits that stay.
++        vec3 now = c.rgb / 255.0;
++        if ((pc.mode.z & 512) != 0 && ((pc.mode.z & 32) == 0 || c.a > 127.5))
++            now = clamp(now * (pc.blend.x + pc.blend.y * C) + held.rgb * (float((pc.mode.z >> 10) & 1) + float(((pc.mode.z >> 11) & 3) - 1) * C), 0.0, 1.0);
++        int kept = (pc.mode.w >> 8) & 0xFFFFFF, keptAlpha = (pc.mode.z >> 16) & 255;
++        if (kept != 0)
++        {
++            ivec3 mask = ivec3(kept, kept >> 8, kept >> 16) & 255;
++            now = vec3((ivec3(now * 255.0 + 0.5) & ~mask) | (ivec3(held.rgb * 255.0 + 0.5) & mask)) / 255.0;
++        }
++        if (keptAlpha != 0)
++            stored = float((int(stored) & ~keptAlpha) | (int(held.a * 255.0 + 0.5) & keptAlpha));
++        oColor = vec4(now, stored / 255.0);
++        oFactor = vec4(0.0);
++#ifdef FLOAT_DEPTH
++        gl_FragDepth = min(floor(gl_FragCoord.z * 16777215.0), 16777215.0) / 16777215.0;
++#endif
++        return;
++    }
 +    vec3 rgb = c.rgb / 255.0 * (pc.blend.x + pc.blend.y * C);
 +    // The card takes no factor above 1, so its 1 - C stops at 0 and the picture came out up to twice as bright. What the
 +    // old colour takes away beyond that is taken away here.
 +    if (pc.blend.z < -2.5 && C > 1.0)
 +        rgb += held.rgb * (1.0 - C);
-+    oColor = vec4(rgb, c.a / 255.0);
++    oColor = vec4(rgb, stored / 255.0);
 +    oFactor = vec4(C);
 +#ifdef FLOAT_DEPTH
 +    gl_FragDepth = min(floor(gl_FragCoord.z * 16777215.0), 16777215.0) / 16777215.0;
@@ -10083,36 +10583,45 @@ index 0000000..ce9349a
 +}
 diff --git a/ps2xRuntime/src/lib/gs/shaders/gs_present.frag b/ps2xRuntime/src/lib/gs/shaders/gs_present.frag
 new file mode 100644
-index 0000000..91d6558
+index 0000000..14fc8e3
 --- /dev/null
 +++ b/ps2xRuntime/src/lib/gs/shaders/gs_present.frag
-@@ -0,0 +1,18 @@
+@@ -0,0 +1,27 @@
 +#version 450
-+layout(push_constant) uniform Push { vec4 source; ivec4 taps; } pc;
++layout(push_constant) uniform Push { vec4 source; ivec4 taps; vec4 behindSource; vec4 colour; } pc;
 +layout(location=0) in vec2 vUv;
 +layout(set=0, binding=0) uniform sampler2D uTexture;
++layout(set=0, binding=1) uniform sampler2D uBehind; // a second buffer the console's output shows through the first
 +layout(location=0) out vec4 oColor;
 +void main()
 +{
 +    // Averages the rendered pixels a window pixel covers.
 +    vec2 dx = dFdx(vUv), dy = dFdy(vUv);
 +    vec3 sum = vec3(0.0);
++    vec2 across = (pc.behindSource.zw - pc.behindSource.xy) / (pc.source.zw - pc.source.xy);
 +    for (int y = 0; y < pc.taps.y; ++y)
 +        for (int x = 0; x < pc.taps.x; ++x)
 +        {
 +            vec2 o = (vec2(x, y) + 0.5) / vec2(pc.taps.xy) - 0.5;
-+            sum += texture(uTexture, vUv + dx * o.x + dy * o.y).rgb;
++            vec2 at = vUv + dx * o.x + dy * o.y;
++            vec4 shown = texture(uTexture, at);
++            if (pc.taps.z != 0)
++            {
++                vec3 behind = pc.taps.z == 2 ? texture(uBehind, pc.behindSource.xy + (at - pc.source.xy) * across).rgb : pc.colour.rgb;
++                shown.rgb = mix(behind, shown.rgb, pc.colour.w < 0.0 ? min(shown.a * 2.0, 1.0) : pc.colour.w);
++            }
++            sum += shown.rgb;
 +        }
 +    oColor = vec4(sum / float(pc.taps.x * pc.taps.y), 1.0);
 +}
 diff --git a/ps2xRuntime/src/lib/gs/shaders/gs_present.vert b/ps2xRuntime/src/lib/gs/shaders/gs_present.vert
 new file mode 100644
-index 0000000..1681484
+index 0000000..7942f08
 --- /dev/null
 +++ b/ps2xRuntime/src/lib/gs/shaders/gs_present.vert
 @@ -0,0 +1,9 @@
 +#version 450
-+layout(push_constant) uniform Push { vec4 source; ivec4 taps; } pc;
++layout(push_constant) uniform Push { vec4 source; ivec4 taps; vec4 behindSource; vec4 colour; } pc;
 +layout(location=0) out vec2 vUv;
 +void main()
 +{
@@ -10122,10 +10631,10 @@ index 0000000..1681484
 +}
 diff --git a/ps2xRuntime/src/lib/gs/shaders/gs_push.glsl b/ps2xRuntime/src/lib/gs/shaders/gs_push.glsl
 new file mode 100644
-index 0000000..3241766
+index 0000000..9b2e775
 --- /dev/null
 +++ b/ps2xRuntime/src/lib/gs/shaders/gs_push.glsl
-@@ -0,0 +1,12 @@
+@@ -0,0 +1,13 @@
 +// The same block for both stages; GSHdVulkanRenderer fills it for every draw.
 +layout(push_constant) uniform Push
 +{
@@ -10134,7 +10643,8 @@ index 0000000..3241766
 +    vec4 region;  // region clamp in texture coordinates
 +    vec4 blend;   // the new colour is multiplied by x + y * C; z is C, -1 for source alpha, -2 for the target's alpha, -3 where the old colour counts 1 - C; w: largest depth
 +    vec4 fog;     // colour; w: fogged
-+    ivec4 mode;   // textured (2: with windows that shine, 3: with windows to darken), function, texture alpha, 0 = draw what passes the alpha test / 1 = draw what fails
++    ivec4 mode;   // textured (2: with windows that shine, 3: with windows to darken); function and alphas for texels without one;
++                  // flags, see gs_hd_draw.h; bit 0: draw what fails the alpha test instead of what passes, from bit 8 on the colour bits to keep
 +    ivec4 wrap;   // wrap u, wrap v, alpha test's function, its reference
 +    vec4 air;     // fog of the renderer's own: clear share (x + y / distance) / 255; z: 1 / focal length squared, 0: the game's fog; w: logical pixels per pixel
 +} pc;
@@ -12599,10 +13109,17 @@ index 6974254..cf6f580 100644
  {
      int32_t vuFloatToInt(float value, float scale)
 diff --git a/ps2xRuntime/src/main.cpp b/ps2xRuntime/src/main.cpp
-index 563bcbd..411fa77 100644
+index 563bcbd..9bd54bb 100644
 --- a/ps2xRuntime/src/main.cpp
 +++ b/ps2xRuntime/src/main.cpp
-@@ -164,10 +164,43 @@ namespace
+@@ -1,5 +1,6 @@
+ #include "ps2_runtime.h"
+ #include "games_database.h"
++#include "runtime/ps2_host_video.h"
+ #if defined(PS2X_ENABLE_DEBUG_UI) && !defined(PLATFORM_VITA)
+ #include "ps2_debug_panel.h"
+ #endif
+@@ -164,10 +165,43 @@ namespace
      }
  }
  
@@ -12647,6 +13164,15 @@ index 563bcbd..411fa77 100644
  #endif
      setupTerminateLogger();
  
+@@ -233,6 +267,8 @@ int main(int argc, char *argv[])
+ #endif
+         std::cout.flush();
+         std::cerr.flush();
++        if (ps2HostUi())
++            ps2HostUi()->Ended();
+         std::_Exit(0);
+     }
+     catch (const std::exception &e)
 diff --git a/ps2xTest/src/code_generator_tests.cpp b/ps2xTest/src/code_generator_tests.cpp
 index b2daaee..ff3d53c 100644
 --- a/ps2xTest/src/code_generator_tests.cpp

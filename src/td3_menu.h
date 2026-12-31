@@ -50,7 +50,7 @@ namespace td3
         bool startedVulkan = false;
 
         // Was gewählt wurde; der Aufrufer setzt es zurück.
-        bool play = false, quit = false, resume = false;
+        bool play = false, quit = false, resume = false, restart = false;
 
         Menu(Settings &s, std::string ini, InputHub &hub, td3::Controls &input) : settings(s), iniPath(std::move(ini)), controls(s, hub, input) {}
         bool save();
@@ -61,6 +61,7 @@ namespace td3
         struct Panel
         {
             bool inPage = false, leaving = false; // eine Seite statt der Liste; die Frage vor dem Beenden
+            bool again = false;                   // die Frage gilt dem Neustart
             bool fresh = true;                    // gerade geöffnet: der Zeiger beginnt oben
             int focusNext = 1;                    // im nächsten Bild den Zeiger setzen: 1 Liste, 2 Seite, 3 Frage
             int quiet = 3;                        // so viele Bilder lang ist ein neuer Platz des Zeigers kein Schritt

@@ -6,6 +6,7 @@
 #include "td3_telemetry.h"
 #include "td3_outputs.h"
 #include "td3_reach.h"
+#include "td3_restart.h"
 #include "td3_room.h"
 #include "td3_achievements.h"
 #include "td3_textures.h"
@@ -57,6 +58,7 @@ namespace
 
         void Configure(PS2HostVideo &video) override
         {
+            td3::restartWaitOld();
 #ifdef __ANDROID__ // Vorgaben fürs Handy; eine vorhandene Datei (auch eine vom PC) geht vor, nur Vulkan gibt es hier nicht
             m_settings.applyPreset(td3::Settings::NativeHigh);
             m_settings.internalScale = 2, m_settings.anisotropy = 4;
@@ -260,11 +262,13 @@ namespace
                 m_menu.rescanTextures = false;
                 td3::texturesRescan();
             }
-            if (m_menu.resume || m_menu.quit)
+            if (m_menu.resume || m_menu.quit || m_menu.restart)
             {
-                if (m_menu.quit)
+                if (m_menu.restart)
+                    td3::restartAsk();
+                if (m_menu.quit || m_menu.restart)
                     runtime.requestStop();
-                m_menu.resume = m_menu.quit = false;
+                m_menu.resume = m_menu.quit = m_menu.restart = false;
                 closeMenu();
             }
             return m_open;
@@ -277,6 +281,8 @@ namespace
             m_controls.ffb_stop();
             m_hub.shutdown();
         }
+
+        void Ended() override { td3::restartNow(); }
 
     private:
         void closeMenu()
