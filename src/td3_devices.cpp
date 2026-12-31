@@ -161,6 +161,23 @@ DWORD vid_pid(IDirectInputDevice8A *dev)
 	return SUCCEEDED(dev->GetProperty(DIPROP_VIDPID, &p.diph)) ? p.dwData : 0;
 }
 
+// Wheel bases that Windows lists as a plain joystick (their USB descriptor says so), so the driving type cannot be asked
+// for: the ids SDL knows as wheels, and Moza's second set (the same bases with newer firmware: 0x10 higher)
+bool known_wheel(DWORD vidpid)
+{
+	static const struct { uint16_t vid, pid; } list[] = {
+		{0x346E, 0x0000}, {0x346E, 0x0002}, {0x346E, 0x0004}, {0x346E, 0x0005}, {0x346E, 0x0006},   // Moza R16/R21, R9, R5, R3, R12
+		{0x346E, 0x0010}, {0x346E, 0x0012}, {0x346E, 0x0014}, {0x346E, 0x0015}, {0x346E, 0x0016},
+		{0x0483, 0x0522}, {0x0483, 0xA355},                                                         // Simagic, VRS DirectForce Pro
+		{0x16D0, 0x0D5A}, {0x16D0, 0x0D5F}, {0x16D0, 0x0D60}, {0x16D0, 0x0D61},                     // Simucube 1, 2
+		{0x2433, 0xF300}, {0x2433, 0xF301}, {0x2433, 0xF303}, {0x2433, 0xF306},                     // Asetek
+		{0x3416, 0x0301}, {0x3416, 0x0302}, {0x36E6, 0x400F}, {0x1209, 0xFFB0},                     // Cammus C5, C12, PXN VD6, OpenFFBoard
+	};
+	for (const auto &w : list)
+		if (LOWORD(vidpid) == w.vid && HIWORD(vidpid) == w.pid) return true;
+	return false;
+}
+
 // A PlayStation pad by its USB ids (Sony 054C): "DualShock 4" (05C4, 09CC, the wireless adapter 0BA0), "DualSense"
 // (0CE6, Edge 0DF2); nullptr for any other device. Both report the same DirectInput layout.
 // (Used when SDL3 does not read the pad: sdl_pads.h reads it with rumble.)
@@ -444,6 +461,7 @@ void InputHub::refresh()
 				d.info.ffb = (caps.dwFlags & DIDC_FORCEFEEDBACK) != 0 || d.ff_axis_type != 0;
 			}
 			d.vidpid = vid_pid(dev);
+			d.info.wheel = d.info.wheel || known_wheel(d.vidpid);
 			if (const char *ps = playstation_kind(d.vidpid))
 			{
 				d.playstation = true;

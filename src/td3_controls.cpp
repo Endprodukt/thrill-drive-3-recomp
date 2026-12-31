@@ -366,7 +366,7 @@ void Controls::update(CabinetInputs &out, bool focused, float dt, bool menu)
 
 	// steering from a device: up to two bound sources (both work), else an Xbox pad's left stick. The one turned further
 	// is shown in the launcher; the wheel position furthest from the centre goes to the game.
-	struct SteerIn { float raw; int src; };
+	struct SteerIn { float raw; int src; bool motor; };
 	SteerIn sin[2];
 	int nsin = 0;
 	{
@@ -375,7 +375,10 @@ void Controls::update(CabinetInputs &out, bool focused, float dt, bool menu)
 		if (ok)
 		{
 			const int dev = m_hub.find_axis(c.steer.device, c.steer.axis);
-			sin[nsin++] = {c.steer.inverted ? -raw : raw, dev >= 0 && m_hub.info(dev).wheel ? kSteerWheel : kSteerStick};
+			const bool wheel = dev >= 0 && m_hub.info(dev).wheel;
+			const bool carries = dev >= 0 && !m_hub.info(dev).xbox_layout && m_ffb_dev >= 0 && m_ffb_dev < m_hub.count() &&
+			                     (dev == m_ffb_dev || m_hub.same_hardware(dev, m_ffb_dev));
+			sin[nsin++] = {c.steer.inverted ? -raw : raw, wheel ? kSteerWheel : kSteerStick, wheel || carries};
 		}
 	}
 	if (nsin == 0)
@@ -390,18 +393,19 @@ void Controls::update(CabinetInputs &out, bool focused, float dt, bool menu)
 			int ai = InputHub::axis_index(di, "lx");
 			if (ai < 0 || size_t(ai) >= m_states[size_t(i)].axis.size()) continue;
 			const float v = m_states[size_t(i)].axis[size_t(ai)];
-			if (nsin == 0) sin[nsin++] = {v, kSteerPadStick};
+			if (nsin == 0) sin[nsin++] = {v, kSteerPadStick, false};
 			else if (std::fabs(v) > std::fabs(sin[0].raw)) sin[0].raw = v;
 		}
 	}
 	m_steer_src = kSteerNone;
+	m_steer_motor = false;
 	m_steer_raw = 0;
 	float steer = 0, stick = 0;   // (stick: the direct sticks' answer, which the wheel follows)
 	bool rel_stick = false;
 	float rel_speed = 0;
 	for (int k = 0; k < nsin; k++)
 	{
-		if (m_steer_src == kSteerNone || std::fabs(sin[k].raw) > std::fabs(m_steer_raw)) { m_steer_src = sin[k].src; m_steer_raw = sin[k].raw; }
+		if (m_steer_src == kSteerNone || std::fabs(sin[k].raw) > std::fabs(m_steer_raw)) { m_steer_src = sin[k].src; m_steer_motor = sin[k].motor; m_steer_raw = sin[k].raw; }
 		const float r = steer_response(sin[k].raw, sin[k].src, c);
 		if (sin[k].src != kSteerWheel && c.stick_mode == 1)
 		{
@@ -807,10 +811,10 @@ void Controls::ffb_update(const CabinetForce &force)
 	{
 		std::lock_guard<std::mutex> lk(m_fx->mtx);
 		// (the motor follows a wheel that steers; while keys or a pad drive, it stays loose)
-		m_fx->force = m_steer_src == kSteerWheel ? force : CabinetForce{};
+		m_fx->force = m_steer_motor ? force : CabinetForce{};
 		// (the centring follows where the wheel stands, before the deadzone: inside it there would be no force at all, and
 		// a step at its edge that makes the wheel swing)
-		m_fx->steer = m_steer_src == kSteerWheel ? std::clamp(m_steer_raw * 100.0f / float(std::max(1, m_s.controls.steer_range)), -1.0f, 1.0f) : m_steer_out;
+		m_fx->steer = m_steer_motor ? std::clamp(m_steer_raw * 100.0f / float(std::max(1, m_s.controls.steer_range)), -1.0f, 1.0f) : m_steer_out;
 		m_fx->strength = f.enabled ? float(f.strength) / 100.0f : 0.0f;
 		m_fx->direction = f.invert ? 1.0f : -1.0f;   // (the game's force is negated by default; "invert" takes that back)
 		m_fx->use_model = f.model == 1;
@@ -833,7 +837,7 @@ void Controls::ffb_telemetry(const Telemetry &t, double now)
 {
 	if (!m_fx || m_s.ffb.model != 1) return;
 	std::lock_guard<std::mutex> lk(m_fx->mtx);
-	m_fx->model.frame(m_steer_src == kSteerWheel ? t : Telemetry{}, now, m_fx->steer);
+	m_fx->model.frame(m_steer_motor ? t : Telemetry{}, now, m_fx->steer);
 }
 
 void Controls::ffb_stop()

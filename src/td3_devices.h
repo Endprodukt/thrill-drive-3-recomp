@@ -26,7 +26,7 @@ struct DeviceInfo
 	Backend backend = Backend::DInput;
 	int index = 0;                    // DirectInput list index / XInput user slot / place among the SDL pads
 	bool ffb = false;                 // has a force-feedback motor (DirectInput) or rumble (XInput, SDL)
-	bool wheel = false;               // DirectInput says it is a driving device (wheel): the stick steering settings leave it 1:1
+	bool wheel = false;               // DirectInput says it is a driving device, or a known wheel base that does not say so: the stick steering settings leave it 1:1
 	std::vector<std::string> axes;    // axis names present, e.g. x y z rx ry rz slider0 slider1 extra0 extra1 / lx ly rx ry lt rt
 	int buttons = 0;
 	bool hat = false;

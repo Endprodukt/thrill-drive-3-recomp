@@ -142,6 +142,9 @@ private:
 	float m_stick_wheel = 0;    // the wheel the relative stick steering turns
 	float m_steer_raw = 0, m_accel_raw = 0, m_brake_raw = 0;
 	int m_steer_src = kSteerNone;
+	// the motor follows what steers now: a wheel, or a device Windows calls a joystick that the motor runs on (many wheel
+	// bases are listed so; without this they got no force although the test pulse worked)
+	bool m_steer_motor = false;
 	bool m_accel_src = false, m_brake_src = false;
 	std::vector<std::string> m_active;
 

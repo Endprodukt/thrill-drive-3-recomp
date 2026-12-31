@@ -272,6 +272,8 @@ namespace
 
         void Shutdown() override
         {
+            if (m_hub.ffb_active())
+                TraceLog(LOG_INFO, "FFB: %s", m_hub.ffb_report().c_str());
             m_controls.ffb_stop();
             m_hub.shutdown();
         }
